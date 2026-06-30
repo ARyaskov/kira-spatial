@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::OrchestratorError;
 use crate::pipeline::log_timing;
 const FS_CACHE_MAGIC: &[u8; 8] = b"KSPFSMM1";
-const FS_CACHE_VERSION: u32 = 1;
+const FS_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FeatureSlicePaths {
@@ -193,9 +193,15 @@ pub(crate) fn write_feature_slice_cache(
     for &v in cols {
         out.write_all(&v.to_le_bytes())?;
     }
-    for i in 0..cache.domain.tissue_mask.len() {
-        out.write_all(&[u8::from(cache.domain.tissue_mask[i])])?;
+    let n_mask = cache.domain.tissue_mask.len();
+    let n_bytes = n_mask.div_ceil(8);
+    let mut packed = vec![0_u8; n_bytes];
+    for i in 0..n_mask {
+        if cache.domain.tissue_mask[i] {
+            packed[i / 8] |= 1u8 << (i % 8);
+        }
     }
+    out.write_all(&packed)?;
     for &(key, bin_idx) in &cache.coord_to_bin {
         let row = (key >> 32) as u32;
         let col = key as u32;
@@ -212,8 +218,13 @@ pub(crate) fn load_feature_slice_cache(
 ) -> Result<FeatureSliceCache, OrchestratorError> {
     let file = File::open(path)?;
     let mmap = {
-        // Read-only mmap cache for fast domain reconstruction.
-        unsafe { MmapOptions::new().map(&file)? }
+        // SAFETY: cache file is exclusively written by this binary, and
+        // the mmap is dropped before this function returns (contents are
+        // copied into owned Vecs).
+        #[allow(unsafe_code)]
+        unsafe {
+            MmapOptions::new().map(&file)?
+        }
     };
     let data: &[u8] = &mmap;
     let mut off = 0_usize;
@@ -243,9 +254,12 @@ pub(crate) fn load_feature_slice_cache(
     let y = read_f32_vec(data, &mut off, n)?;
     let grid_row = read_u32_vec(data, &mut off, n)?;
     let grid_col = read_u32_vec(data, &mut off, n)?;
-    let tissue_u8 = take_bytes(data, &mut off, n)?.to_vec();
+    let n_bytes = n.div_ceil(8);
+    let packed = take_bytes(data, &mut off, n_bytes)?;
     let mut tissue_mask = BitVec::with_capacity(n);
-    tissue_mask.extend(tissue_u8.into_iter().map(|v| v != 0));
+    for i in 0..n {
+        tissue_mask.push(packed[i / 8] & (1u8 << (i % 8)) != 0);
+    }
 
     let mut coord_to_bin = Vec::<(u64, u32)>::with_capacity(n_entries);
     for _ in 0..n_entries {
@@ -480,6 +494,105 @@ pub(crate) fn load_feature_slice_values_from_h5(
     log_timing("feature_slice_row_col_data_scatter", t_scatter);
     log_timing("feature_slice_values_total", t_total);
     Ok(out)
+}
+
+const FS_LIBSIZE_MAGIC: &[u8; 8] = b"KSPFLS01";
+
+/// Per-bin library sizes (total counts over ALL features) for the feature-slice
+/// path, enabling CPM-style normalization there. This is a one-time full-matrix
+/// pass over every `/feature_slices/{i}/{row,col,data}` triplet; the result is
+/// cached in a `.libsize` sidecar next to the coord cache and reused on later
+/// runs. Returns a `Vec<f32>` of length `n_bins`.
+pub(crate) fn compute_feature_slice_library_sizes(
+    h5: &H5File,
+    n_features: usize,
+    n_bins: usize,
+    coord_to_bin: &[(u64, u32)],
+    cache_path: &Path,
+) -> Result<Vec<f32>, OrchestratorError> {
+    let libsize_path = cache_path.with_extension("libsize");
+    if let Some(cached) = read_libsize_cache(&libsize_path, n_bins) {
+        eprintln!(
+            "[timing] feature_slice_libsize cache hit ({} bins)",
+            cached.len()
+        );
+        return Ok(cached);
+    }
+
+    let t_total = Instant::now();
+    let mut libsize = vec![0.0_f32; n_bins];
+    let mut covered = 0_usize;
+    for fi in 0..n_features {
+        let slice_base = format!("/feature_slices/{fi}");
+        let (Ok(row_ds), Ok(col_ds), Ok(data_ds)) = (
+            h5.dataset(&(slice_base.clone() + "/row")),
+            h5.dataset(&(slice_base.clone() + "/col")),
+            h5.dataset(&(slice_base.clone() + "/data")),
+        ) else {
+            continue; // sparse / missing feature slice — skip
+        };
+        let rows = read_u32_dataset_any_with_fallback(h5, &row_ds)?;
+        let cols = read_u32_dataset_any_with_fallback(h5, &col_ds)?;
+        let data = read_u32_dataset_any_with_fallback(h5, &data_ds)?;
+        if rows.len() != cols.len() || rows.len() != data.len() {
+            continue;
+        }
+        for ((&row, &col), &count) in rows.iter().zip(cols.iter()).zip(data.iter()) {
+            let key = coord_key(row, col);
+            if let Ok(pos) = coord_to_bin.binary_search_by_key(&key, |(k, _)| *k) {
+                libsize[coord_to_bin[pos].1 as usize] += count as f32;
+            }
+        }
+        covered += 1;
+        if covered % 4096 == 0 {
+            eprintln!(
+                "[timing] feature_slice_libsize progress {}/{} features",
+                covered, n_features
+            );
+        }
+    }
+    log_timing("feature_slice_libsize_total", t_total);
+
+    if let Err(e) = write_libsize_cache(&libsize_path, &libsize) {
+        eprintln!(
+            "warning: failed writing feature-slice libsize cache {}: {}",
+            libsize_path.display(),
+            e
+        );
+    }
+    Ok(libsize)
+}
+
+fn read_libsize_cache(path: &Path, n_bins: usize) -> Option<Vec<f32>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 16 {
+        return None;
+    }
+    if &bytes[0..8] != FS_LIBSIZE_MAGIC {
+        return None;
+    }
+    let count = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
+    if count != n_bins || bytes.len() != 16 + count * 4 {
+        return None;
+    }
+    let mut out = vec![0.0_f32; count];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let off = 16 + i * 4;
+        *slot = f32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+    }
+    Some(out)
+}
+
+fn write_libsize_cache(path: &Path, libsize: &[f32]) -> Result<(), OrchestratorError> {
+    let file = File::create(path)?;
+    let mut w = BufWriter::new(file);
+    w.write_all(FS_LIBSIZE_MAGIC)?;
+    w.write_all(&(libsize.len() as u64).to_le_bytes())?;
+    for &v in libsize {
+        w.write_all(&v.to_le_bytes())?;
+    }
+    w.flush()?;
+    Ok(())
 }
 
 fn read_u32_dataset_any(ds: &hdf5::Dataset) -> Result<Vec<u32>, OrchestratorError> {

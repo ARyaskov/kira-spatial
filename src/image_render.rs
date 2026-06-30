@@ -4,10 +4,11 @@ use std::path::Path;
 
 use image::ExtendedColorType;
 use image::codecs::webp::WebPEncoder;
-use kira_spatial_3d::{ScalarField, SpatialDomain, build_heightmap_mesh_mapped};
+use kira_spatial_3d::{ScalarField, SpatialDomain, build_heights};
 
 use crate::cli::{HeightModeArg, LaplacianVizMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
+use crate::pipeline::stats::{ColocalizeArtifacts, DomainArtifacts, SpatialStatsArtifacts};
 use crate::pipeline::{GridMapping, build_height_spec, percentile_from_sorted};
 
 pub(crate) fn write_per_gene_signal_webps(
@@ -37,8 +38,7 @@ pub(crate) fn write_per_gene_signal_webps(
         let mesh_domain =
             SpatialDomain::new(grid.nx, grid.ny, grid.origin_x, grid.origin_y, 1.0, 1.0)?;
         let dense_field = ScalarField::new(mesh_domain, &signal_for_image)?;
-        let mesh = build_heightmap_mesh_mapped(&dense_field, height_spec)?;
-        let mapped: Vec<f32> = mesh.vertices.iter().map(|p| p[2]).collect();
+        let mapped: Vec<f32> = build_heights(&dense_field, height_spec)?;
         let (vmin, vmax) = robust_range(&mapped, 0.5, 99.5);
         let denom = (vmax - vmin).max(1e-6);
         let mut t_map = vec![0.0_f32; grid.nx * grid.ny];
@@ -79,7 +79,7 @@ pub(crate) fn write_per_gene_signal_webps(
                 .filter(|v| *v > 0.0)
                 .collect::<Vec<_>>();
             if !abs_vals.is_empty() {
-                abs_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                abs_vals.sort_by(f32::total_cmp);
                 lap_scale = percentile_from_sorted(&abs_vals, 99.5).max(1e-6);
             }
         }
@@ -393,7 +393,7 @@ fn estimate_slope_p90(mapped: &[f32], nx: usize, ny: usize, vmin: f32, denom: f3
     if mags.is_empty() {
         return 0.0;
     }
-    mags.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    mags.sort_by(f32::total_cmp);
     percentile_from_sorted(&mags, 90.0)
 }
 
@@ -448,7 +448,7 @@ fn robust_range(values: &[f32], lo_pct: f32, hi_pct: f32) -> (f32, f32) {
     if finite.is_empty() {
         return (0.0, 1.0);
     }
-    finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    finite.sort_by(f32::total_cmp);
     let n = finite.len();
     let lo_i = ((lo_pct.clamp(0.0, 100.0) / 100.0) * (n.saturating_sub(1) as f32)).round() as usize;
     let hi_i = ((hi_pct.clamp(0.0, 100.0) / 100.0) * (n.saturating_sub(1) as f32)).round() as usize;
@@ -485,7 +485,7 @@ fn sparse_positive_unit_map(values: &[f32], mode: HeightModeArg) -> Vec<f32> {
     if nz.is_empty() {
         return vec![0.0; values.len()];
     }
-    nz.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    nz.sort_by(f32::total_cmp);
     let lo = percentile_from_sorted(&nz, 5.0);
     let hi = percentile_from_sorted(&nz, 99.5).max(lo + 1e-6);
     let scale = (hi - lo).max(1e-6);
@@ -508,4 +508,244 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let len = dot3(v, v).sqrt().max(1e-6);
     [v[0] / len, v[1] / len, v[2] / len]
+}
+
+// ---------------------------------------------------------------------------
+// Spatial-statistics and spatial-domain artifact rendering
+// ---------------------------------------------------------------------------
+
+pub(crate) fn write_spatial_stats_outputs(
+    args: &RunArgs,
+    stats: &SpatialStatsArtifacts,
+) -> Result<(), OrchestratorError> {
+    let width = u32::try_from(stats.nx)
+        .map_err(|_| OrchestratorError::InvalidInput("stats image width does not fit u32"))?;
+    let height = u32::try_from(stats.ny)
+        .map_err(|_| OrchestratorError::InvalidInput("stats image height does not fit u32"))?;
+
+    let json = serde_json::to_string_pretty(&stats.global)?;
+    std::fs::write(args.out_dir.join("spatial_stats.json"), json)?;
+
+    let z_moran = render_diverging(&stats.local_moran_z, stats.nx, stats.ny);
+    save_lossless_webp(
+        &args.out_dir.join("spatial.local_moran_z.webp"),
+        &z_moran,
+        width,
+        height,
+    )?;
+
+    let z_getis = render_diverging(&stats.getis_z, stats.nx, stats.ny);
+    save_lossless_webp(
+        &args.out_dir.join("spatial.getis_gstar_z.webp"),
+        &z_getis,
+        width,
+        height,
+    )?;
+
+    // Significant hot/cold spots: Getis-Ord z sign gated by BH-q < 0.05.
+    let hotspots = render_significant(&stats.getis_z, &stats.getis_q, stats.nx, stats.ny, 0.05);
+    save_lossless_webp(
+        &args.out_dir.join("spatial.getis_hotspots.webp"),
+        &hotspots,
+        width,
+        height,
+    )?;
+
+    // Significant local Moran clusters (BH-q < 0.05).
+    let moran_sig = render_significant(
+        &stats.local_moran_z,
+        &stats.local_moran_q,
+        stats.nx,
+        stats.ny,
+        0.05,
+    );
+    save_lossless_webp(
+        &args.out_dir.join("spatial.local_moran_clusters.webp"),
+        &moran_sig,
+        width,
+        height,
+    )?;
+
+    eprintln!(
+        "[stats] global Moran's I = {:.4} (p = {:.4}, z = {:.3}); Geary's C = {:.4}; \
+         locally significant bins (q<0.05) = {}",
+        stats.global.global_moran_i,
+        stats.global.global_moran_p_value,
+        stats.global.global_moran_z_score,
+        stats.global.global_geary_c,
+        stats.global.n_local_significant_q05,
+    );
+    Ok(())
+}
+
+pub(crate) fn write_domains_outputs(
+    args: &RunArgs,
+    dom: &DomainArtifacts,
+) -> Result<(), OrchestratorError> {
+    let width = u32::try_from(dom.nx)
+        .map_err(|_| OrchestratorError::InvalidInput("domain image width does not fit u32"))?;
+    let height = u32::try_from(dom.ny)
+        .map_err(|_| OrchestratorError::InvalidInput("domain image height does not fit u32"))?;
+
+    let json = serde_json::to_string_pretty(&dom.summary)?;
+    std::fs::write(args.out_dir.join("domains.json"), json)?;
+
+    let rgb = render_labels(&dom.labels_plus1, dom.nx, dom.ny);
+    save_lossless_webp(&args.out_dir.join("domains.webp"), &rgb, width, height)?;
+
+    eprintln!(
+        "[domains] {} domains (modularity = {:.4}, passes = {}, resolution = {:.2})",
+        dom.summary.n_communities, dom.summary.modularity, dom.summary.passes, dom.summary.resolution
+    );
+    Ok(())
+}
+
+pub(crate) fn write_colocalize_outputs(
+    args: &RunArgs,
+    coloc: &ColocalizeArtifacts,
+) -> Result<(), OrchestratorError> {
+    let width = u32::try_from(coloc.nx)
+        .map_err(|_| OrchestratorError::InvalidInput("coloc image width does not fit u32"))?;
+    let height = u32::try_from(coloc.ny)
+        .map_err(|_| OrchestratorError::InvalidInput("coloc image height does not fit u32"))?;
+
+    let json = serde_json::to_string_pretty(&coloc.summary)?;
+    std::fs::write(args.out_dir.join("colocalize.json"), json)?;
+
+    // Local bivariate-Moran z (red = local co-clustering, blue = local segregation).
+    let z = render_diverging(&coloc.local_z, coloc.nx, coloc.ny);
+    save_lossless_webp(
+        &args.out_dir.join("colocalize.local_z.webp"),
+        &z,
+        width,
+        height,
+    )?;
+
+    // Significant local association (BH-q<0.05): red = co-cluster, blue = exclude.
+    let sig = render_significant(&coloc.local_z, &coloc.local_q, coloc.nx, coloc.ny, 0.05);
+    save_lossless_webp(
+        &args.out_dir.join("colocalize.significant.webp"),
+        &sig,
+        width,
+        height,
+    )?;
+
+    eprintln!(
+        "[colocalize] {} vs {}: bivariate Moran's R = {:.4} (p = {:.4}, z = {:.3}); \
+         locally significant bins (q<0.05) = {} — {}",
+        coloc.summary.gene_a,
+        coloc.summary.gene_b,
+        coloc.summary.global_bivariate_moran_r,
+        coloc.summary.global_p_value,
+        coloc.summary.global_z_score,
+        coloc.summary.n_local_significant_q05,
+        coloc.summary.interpretation,
+    );
+    Ok(())
+}
+
+/// Symmetric blue–white–red diverging colormap of a z-score field. Cells that
+/// are exactly 0 (empty/no-data after scatter) render as neutral grey.
+fn render_diverging(dense: &[f32], nx: usize, ny: usize) -> Vec<u8> {
+    let mut absvals = dense
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v != 0.0)
+        .map(f32::abs)
+        .collect::<Vec<_>>();
+    let scale = if absvals.is_empty() {
+        1.0
+    } else {
+        absvals.sort_by(f32::total_cmp);
+        percentile_from_sorted(&absvals, 99.0).max(1e-6)
+    };
+    let neg = [0.13_f32, 0.40, 0.92];
+    let mid = [0.96_f32, 0.96, 0.96];
+    let pos = [0.86_f32, 0.15, 0.13];
+    let bg = [0.10_f32, 0.10, 0.12];
+
+    let mut rgb = vec![0_u8; nx * ny * 3];
+    for i in 0..nx * ny {
+        let v = dense[i];
+        let c = if !v.is_finite() || v == 0.0 {
+            bg
+        } else {
+            let t = (v / scale).clamp(-1.0, 1.0);
+            if t < 0.0 {
+                lerp3(mid, neg, -t)
+            } else {
+                lerp3(mid, pos, t)
+            }
+        };
+        let off = i * 3;
+        rgb[off] = (c[0] * 255.0).clamp(0.0, 255.0).round() as u8;
+        rgb[off + 1] = (c[1] * 255.0).clamp(0.0, 255.0).round() as u8;
+        rgb[off + 2] = (c[2] * 255.0).clamp(0.0, 255.0).round() as u8;
+    }
+    rgb
+}
+
+/// Hot (z>0) / cold (z<0) spots that pass the BH-q threshold; non-significant
+/// or empty cells render as dark grey.
+fn render_significant(z: &[f32], q: &[f32], nx: usize, ny: usize, q_thresh: f32) -> Vec<u8> {
+    let hot = [0.90_f32, 0.16, 0.12];
+    let cold = [0.12_f32, 0.42, 0.93];
+    let ns = [0.16_f32, 0.16, 0.18];
+    let mut rgb = vec![0_u8; nx * ny * 3];
+    for i in 0..nx * ny {
+        let zi = z[i];
+        let qi = q[i];
+        let c = if zi.is_finite() && zi != 0.0 && qi.is_finite() && qi < q_thresh {
+            if zi > 0.0 { hot } else { cold }
+        } else {
+            ns
+        };
+        let off = i * 3;
+        rgb[off] = (c[0] * 255.0).round() as u8;
+        rgb[off + 1] = (c[1] * 255.0).round() as u8;
+        rgb[off + 2] = (c[2] * 255.0).round() as u8;
+    }
+    rgb
+}
+
+/// Categorical label colours; label 0 (background/empty) renders dark.
+fn render_labels(labels_plus1: &[f32], nx: usize, ny: usize) -> Vec<u8> {
+    let bg = [0.08_f32, 0.08, 0.10];
+    let mut rgb = vec![0_u8; nx * ny * 3];
+    for i in 0..nx * ny {
+        let lbl = labels_plus1[i].round() as i64;
+        let c = if lbl <= 0 {
+            bg
+        } else {
+            categorical_color((lbl - 1) as u32)
+        };
+        let off = i * 3;
+        rgb[off] = (c[0] * 255.0).round() as u8;
+        rgb[off + 1] = (c[1] * 255.0).round() as u8;
+        rgb[off + 2] = (c[2] * 255.0).round() as u8;
+    }
+    rgb
+}
+
+/// Deterministic distinct colour per category via golden-ratio hue spacing.
+fn categorical_color(idx: u32) -> [f32; 3] {
+    let golden = 0.618_034_f32;
+    let hue = (idx as f32 * golden).fract();
+    hsv_to_rgb(hue, 0.62, 0.92)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match (i as i32).rem_euclid(6) {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
 }

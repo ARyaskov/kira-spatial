@@ -4,6 +4,7 @@ use kira_spatial_3d::Error as Spatial3dError;
 use kira_spatial_core as kcore;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub(crate) enum OrchestratorError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

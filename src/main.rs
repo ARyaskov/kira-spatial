@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 mod cli;
 mod error;
 mod feature_slice;

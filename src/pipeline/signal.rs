@@ -16,22 +16,48 @@ fn sanitize(v: f32) -> f32 {
     }
 }
 
+/// LoG-style pre-smoothing for noise-sensitive second-order operators. Returns
+/// `None` when `sigma <= 0` so the caller can use the original field without an
+/// extra allocation; otherwise a Gaussian-smoothed copy (std `sigma` cells).
+fn maybe_presmooth<'a>(
+    field: &kcore::Field<'a>,
+    grid: &kcore::GridIndex,
+    sigma: f32,
+) -> Result<Option<kcore::Field<'a>>, OrchestratorError> {
+    if sigma.is_finite() && sigma > 0.0 {
+        Ok(Some(field.gaussian_smooth(grid, sigma, false)?))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn percentile_from_sorted(sorted: &[f32], pct: f32) -> f32 {
+    // Linear interpolation between adjacent ranks — must match
+    // `kira-spatial-3d::Normalization::Percentile` (NumPy default) so auto
+    // contour-level seeds align with the 3d crate's own percentile pipeline.
     if sorted.is_empty() {
         return f32::NAN;
     }
     let n = sorted.len();
-    let idx = ((pct.clamp(0.0, 100.0) / 100.0) * (n.saturating_sub(1) as f32)).round() as usize;
-    sorted[idx.min(n - 1)]
+    if n == 1 {
+        return sorted[0];
+    }
+    let rank = (pct.clamp(0.0, 100.0) / 100.0) * (n - 1) as f32;
+    let k_lo = rank.floor() as usize;
+    let k_hi = (k_lo + 1).min(n - 1);
+    let frac = rank - k_lo as f32;
+    let low = sorted[k_lo];
+    let high = sorted[k_hi];
+    low + frac * (high - low)
 }
 
 pub(crate) fn median_or_default(values: &mut [f32], default: f32) -> f32 {
     if values.is_empty() {
         return default;
     }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    values.sort_by(f32::total_cmp);
     let mid = values.len() / 2;
-    if values.len() % 2 == 0 {
+    if values.len().is_multiple_of(2) {
         0.5 * (values[mid - 1] + values[mid])
     } else {
         values[mid]
@@ -74,6 +100,8 @@ pub(crate) fn compute_signal(
     domain: &kcore::SpatialDomain,
     gene_field: &kcore::Field<'_>,
     other_field: Option<&kcore::Field<'_>>,
+    pre_smooth_sigma: f32,
+    fractal_window: u32,
 ) -> Result<Vec<f32>, OrchestratorError> {
     match signal {
         SignalKind::Raw => Ok(gene_field
@@ -113,7 +141,9 @@ pub(crate) fn compute_signal(
                 grid.spec().height,
                 kcore::TileOrder::RowMajor,
             )?;
-            let lap = gene_field.laplacian(
+            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let base = smoothed.as_ref().unwrap_or(gene_field);
+            let lap = base.laplacian(
                 &grid,
                 &plan,
                 kcore::LaplacianConfig::default(),
@@ -149,7 +179,9 @@ pub(crate) fn compute_signal(
                 grid.spec().height,
                 kcore::TileOrder::RowMajor,
             )?;
-            let div = gene_field.divergence_of_gradient(
+            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let base = smoothed.as_ref().unwrap_or(gene_field);
+            let div = base.divergence_of_gradient(
                 &grid,
                 &plan,
                 kcore::EdgeMode::OneSided,
@@ -188,7 +220,9 @@ pub(crate) fn compute_signal(
                 grid.spec().height,
                 kcore::TileOrder::RowMajor,
             )?;
-            let curv = gene_field.boundary_curvature(
+            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let base = smoothed.as_ref().unwrap_or(gene_field);
+            let curv = base.boundary_curvature(
                 &grid,
                 &plan,
                 kcore::EdgeMode::OneSided,
@@ -209,7 +243,9 @@ pub(crate) fn compute_signal(
                 SignalKind::HessianValley => kcore::HessianFeature::Valley,
                 _ => unreachable!(),
             };
-            let h = gene_field.hessian_feature(
+            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let base = smoothed.as_ref().unwrap_or(gene_field);
+            let h = base.hessian_feature(
                 &grid,
                 &plan,
                 kcore::HessianConfig {
@@ -227,6 +263,11 @@ pub(crate) fn compute_signal(
                 kcore::FractalDimensionConfig {
                     threshold: kcore::DistanceThreshold::Quantile(0.5),
                     include_masked: false,
+                    window: if fractal_window > 0 {
+                        Some(fractal_window)
+                    } else {
+                        None
+                    },
                 },
             )?;
             Ok(frac
@@ -244,6 +285,7 @@ pub(crate) fn compute_signal(
                 kcore::SkeletonConfig {
                     threshold: kcore::DistanceThreshold::Quantile(0.5),
                     include_masked: false,
+                    ..kcore::SkeletonConfig::default()
                 },
             )?;
             Ok(sk
@@ -328,9 +370,10 @@ pub(crate) fn normalize_for_contours(signal_dense: &[f32], spec: HeightMapSpec) 
             if !v.is_finite() {
                 return f32::NAN;
             }
+            // HeightMode is #[non_exhaustive]; only Abs transforms here.
             match spec.mode {
-                HeightMode::Raw | HeightMode::Signed => v,
                 HeightMode::Abs => v.abs(),
+                _ => v,
             }
         })
         .collect();

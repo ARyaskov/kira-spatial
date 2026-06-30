@@ -1,7 +1,7 @@
 [package]
 name = "kira-spatial"
 description = "Deterministic orchestrator for spatial transcriptomics: IO, field transforms, core math, and 3D export."
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -26,11 +26,14 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bitvec = "1"
-hdf5 = "0.8"
+# Aliased to the maintained `hdf5-metno` fork so the orchestrator and
+# kira-spatial-io link a single native HDF5 (`links = "hdf5"`). API-compatible
+# with the legacy `hdf5` crate for the surface used in feature_slice.rs.
+hdf5 = { package = "hdf5-metno", version = "0.12" }
 memmap2 = "0.9"
 rayon = "1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
-kira-spatial-io = { version = "0.1", features = ["parquet"] }
-kira-spatial-field = "0.1"
-kira-spatial-core = "0.1"
-kira-spatial-3d = "0.1"
+kira-spatial-io = { version = "0.2.1", features = ["parquet"] }
+kira-spatial-field = "0.2.1"
+kira-spatial-core = "0.2.1"
+kira-spatial-3d = "0.2"

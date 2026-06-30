@@ -164,7 +164,7 @@ pub(crate) fn resolve_contour_levels(
             "contour levels are empty; use \"auto\" or provide numeric values",
         ));
     }
-    levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    levels.sort_by(f32::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
     Ok(levels)
 }
@@ -194,7 +194,7 @@ pub(crate) fn resolve_auto_contour_levels(
         if finite_pos.is_empty() {
             continue;
         }
-        finite_pos.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        finite_pos.sort_by(f32::total_cmp);
         p70.push(percentile_from_sorted(&finite_pos, 70.0));
         p80.push(percentile_from_sorted(&finite_pos, 80.0));
         p90.push(percentile_from_sorted(&finite_pos, 90.0));

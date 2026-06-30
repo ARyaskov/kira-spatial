@@ -79,6 +79,96 @@ pub(crate) struct RunArgs {
     /// Optional Gaussian sigma for Laplacian image smoothing (LoG-like).
     #[arg(long, default_value_t = 0.0)]
     pub(crate) laplacian_sigma: f32,
+    /// Per-bin expression normalization applied BEFORE any operator.
+    /// `cpm-log1p` = library-size (CP10K-style) + log1p; `log1p` = log1p only;
+    /// `none` = raw counts (legacy). CPM requires a full expression matrix; on
+    /// feature-slice inputs (no library size) it falls back to log1p.
+    #[arg(long, value_enum, default_value = "cpm-log1p")]
+    pub(crate) normalize: NormalizeMode,
+    /// Target sum for CPM-style library-size normalization (1e4 = CP10K, as in
+    /// Seurat NormalizeData / scanpy default).
+    #[arg(long, default_value_t = 10000.0)]
+    pub(crate) target_sum: f32,
+    /// How to aggregate a multi-gene panel into a single field. `module-score`
+    /// (Seurat AddModuleScore: z-score each gene across bins, then average) is
+    /// the biologically correct default; `sum` reproduces the legacy raw sum.
+    #[arg(long, value_enum, default_value = "module-score")]
+    pub(crate) panel: PanelMode,
+    /// Gaussian pre-smoothing sigma (in cells) applied before noise-sensitive
+    /// second-order operators (laplacian, hessian, curvature, divergence) on
+    /// sparse counts. 0 disables pre-smoothing.
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) pre_smooth_sigma: f32,
+    /// Local sliding-window radius (in cells) for `fractal-dimension`. 0 selects
+    /// the legacy single global value broadcast to every bin.
+    #[arg(long, default_value_t = 8)]
+    pub(crate) fractal_window: u32,
+    /// Compute spatial-autocorrelation statistics on the normalized field and
+    /// emit `spatial_stats.json` + local Moran/Getis-Ord z-score & hotspot
+    /// images (with permutation p-values and BH-FDR).
+    #[arg(long, default_value_t = false)]
+    pub(crate) spatial_stats: bool,
+    /// Permutations for Moran's I significance (pseudo p-value resolution).
+    #[arg(long, default_value_t = 999)]
+    pub(crate) stats_permutations: u32,
+    /// Deterministic seed for permutation inference.
+    #[arg(long, default_value_t = 0x5EED_1234_ABCD_0001)]
+    pub(crate) stats_seed: u64,
+    /// Detect spatial domains (Louvain community detection over a queen-adjacency
+    /// graph weighted by signal similarity); emits `domains.json` + label image.
+    #[arg(long, default_value_t = false)]
+    pub(crate) domains: bool,
+    /// Modularity resolution for spatial-domain detection (higher → more, smaller domains).
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) domain_resolution: f32,
+    /// Spatial co-localization between two genes via bivariate Moran's R
+    /// (permutation p-value + BH-FDR). Format: `GENE_A,GENE_B`. Both genes must
+    /// appear in `--genes`. Emits `colocalize.json` + local association images.
+    /// Uses `--stats-permutations`/`--stats-seed`.
+    #[arg(long)]
+    pub(crate) colocalize: Option<String>,
+    /// QC mask for spatial statistics: drop bins whose total library size (counts
+    /// over all genes) is below this threshold, so spatial-stats / domains /
+    /// colocalize ignore empty background bins. 0 disables QC. Applies only where
+    /// a per-bin library size is available (dataset path; feature-slice fast path).
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) min_counts: f32,
+    /// Coarsen the grid by this integer factor before signal/stats (8µm → N·8µm
+    /// super-bins): per-gene fields are pooled, densifying sparse HD bins and
+    /// lifting analysis to a compartment scale. 1 disables aggregation.
+    #[arg(long, default_value_t = 1)]
+    pub(crate) bin_aggregate: u32,
+    /// Neighbourhood radius (in grid cells) for `--colocalize` bivariate Moran.
+    /// 1 = immediate neighbours; larger integrates a wider Euclidean disk to
+    /// capture compartment-scale co-localization (anti-MAUP).
+    #[arg(long, default_value_t = 1)]
+    pub(crate) neighbor_radius: u32,
+}
+
+impl RunArgs {
+    /// Parsed `--colocalize` gene pair, if provided and well-formed.
+    pub(crate) fn colocalize_pair(&self) -> Option<(String, String)> {
+        let raw = self.colocalize.as_ref()?;
+        let parts: Vec<&str> = raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 {
+            Some((parts[0].to_string(), parts[1].to_string()))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum NormalizeMode {
+    None,
+    Log1p,
+    CpmLog1p,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum PanelMode {
+    Sum,
+    ModuleScore,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
