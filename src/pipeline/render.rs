@@ -31,7 +31,14 @@ pub(crate) fn render_outputs(
     contour_levels: &[f32],
 ) -> Result<(), OrchestratorError> {
     let t_total = Instant::now();
-    let mesh_domain = SpatialDomain::new(grid.nx, grid.ny, grid.origin_x, grid.origin_y, 1.0, 1.0)?;
+    let mesh_domain = SpatialDomain::new(
+        grid.nx,
+        grid.ny,
+        grid.origin_x,
+        grid.origin_y,
+        grid.cell_step,
+        grid.cell_step,
+    )?;
 
     let height_spec = build_height_spec(args)?;
 

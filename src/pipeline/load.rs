@@ -5,9 +5,9 @@ use kira_spatial_io::{BinsCsr, Dataset};
 
 use crate::cli::{BinAggregation, NormalizeMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
-use crate::pipeline::grid::{AnalysisIndex, GridMapping};
+use crate::pipeline::grid::{AnalysisIndex, GridMapping, Lattice};
 use crate::pipeline::log_timing;
-use crate::pipeline::signal::{compute_signal, find_gene_id};
+use crate::pipeline::signal::{compute_signal, find_gene_id, scale_spatial_signal};
 
 use crate::pipeline::stats::{
     ColocalizeArtifacts, DomainArtifacts, SpatialStatsArtifacts, build_extras,
@@ -155,7 +155,18 @@ fn analyze(
     mut per_gene: Vec<Vec<f32>>,
     libsize: Option<Vec<f32>>,
 ) -> Result<LoadedSignal, OrchestratorError> {
-    let grid = GridMapping::from_io_domain(io_domain)?;
+    let mut grid = GridMapping::from_io_domain(io_domain)?;
+    grid.select_lattice(io_domain, args.topology)?;
+    if grid.lattice == Lattice::VisiumHex && args.extended {
+        return Err(OrchestratorError::InvalidInput(
+            "extended heightmaps require a square lattice; Visium hex supports 2D output",
+        ));
+    }
+    if grid.lattice == Lattice::VisiumHex && args.bin_aggregate > 1 {
+        return Err(OrchestratorError::InvalidInput(
+            "square bin aggregation requires square coordinates",
+        ));
+    }
     let valid: Vec<bool> = io_domain.tissue_mask.iter().map(|b| *b).collect();
     let normalize =
         |fields: &mut [Vec<f32>], libsize: Option<&[f32]>| -> Result<(), OrchestratorError> {
@@ -215,15 +226,18 @@ fn analyze(
         .map(|values| kcore::Field::new(&core_domain, values.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let cross_gradient = args.signal == SignalKind::CrossGradient;
-    let transform = |field, reference| {
-        compute_signal(
+    let transform = |field, reference| -> Result<Vec<f32>, OrchestratorError> {
+        let mut values = compute_signal(
             args.signal,
             analysis.as_ref(),
+            grid.lattice,
             field,
             reference,
             args.pre_smooth_sigma,
             args.fractal_window,
-        )
+        )?;
+        scale_spatial_signal(args.signal, grid.cell_step, &mut values);
+        Ok(values)
     };
     let signal = if cross_gradient {
         let [first, second, ..] = per_gene_fields.as_slice() else {

@@ -102,11 +102,33 @@ pub(crate) fn find_gene_id(
     Ok(features[index].gene_id)
 }
 
-use super::grid::AnalysisIndex;
+use super::grid::{AnalysisIndex, Lattice, hex_neighbors};
+
+pub(crate) fn scale_spatial_signal(kind: SignalKind, step: f32, signal: &mut [f32]) {
+    let scale = match kind {
+        SignalKind::Gradient | SignalKind::GradMag | SignalKind::Curvature => step.recip(),
+        SignalKind::Laplacian
+        | SignalKind::Divergence
+        | SignalKind::Curl
+        | SignalKind::HessianRidge
+        | SignalKind::HessianValley
+        | SignalKind::CrossGradient => (step * step).recip(),
+        SignalKind::DistanceTransform => step,
+        // Scale-normalized LoG (gamma = 1), coherence, labels and counts
+        // retain their output units under an isotropic change of cell pitch.
+        _ => return,
+    };
+    if scale != 1.0 {
+        for value in signal {
+            *value *= scale;
+        }
+    }
+}
 
 pub(crate) fn compute_signal(
     signal: SignalKind,
     analysis: Option<&AnalysisIndex>,
+    lattice: Lattice,
     gene_field: &kcore::Field<'_>,
     other_field: Option<&kcore::Field<'_>>,
     pre_smooth_sigma: f32,
@@ -123,6 +145,9 @@ pub(crate) fn compute_signal(
     let AnalysisIndex { grid, tiles: plan } = analysis.ok_or(OrchestratorError::InvalidInput(
         "spatial signal requires a grid index",
     ))?;
+    if lattice == Lattice::VisiumHex {
+        return hex_signal(signal, grid, gene_field, other_field);
+    }
     match signal {
         SignalKind::Raw => unreachable!("raw signal handled before grid setup"),
         SignalKind::Gradient | SignalKind::GradMag => {
@@ -315,6 +340,77 @@ pub(crate) fn compute_signal(
     }
 }
 
+fn hex_signal(
+    kind: SignalKind,
+    grid: &kcore::GridIndex,
+    field: &kcore::Field<'_>,
+    other: Option<&kcore::Field<'_>>,
+) -> Result<Vec<f32>, OrchestratorError> {
+    if !matches!(
+        kind,
+        SignalKind::Gradient | SignalKind::GradMag | SignalKind::CrossGradient
+    ) {
+        return Err(OrchestratorError::InvalidInput(
+            "this signal requires a square lattice; Visium hex supports raw, gradient and cross-gradient",
+        ));
+    }
+    if kind == SignalKind::CrossGradient && other.is_none() {
+        return Err(OrchestratorError::InvalidInput(
+            "cross-gradient requires two fields",
+        ));
+    }
+    (0..field.len())
+        .into_par_iter()
+        .map(|i| {
+            if !grid.bin_is_valid(i as u32) {
+                return Ok(0.0);
+            }
+            let neighbors = hex_neighbors(grid, i as u32)?;
+            let (gx, gy) = hex_gradient(field.values(), i, neighbors);
+            let signal = if let Some(other) = other {
+                let (hx, hy) = hex_gradient(other.values(), i, neighbors);
+                (gx * hy - gy * hx).abs()
+            } else {
+                gx.hypot(gy)
+            };
+            Ok(sanitize(signal as f32))
+        })
+        .collect()
+}
+
+fn hex_gradient(
+    values: &[f32],
+    center: usize,
+    neighbors: [(Option<u32>, i32, i32); 6],
+) -> (f64, f64) {
+    // Least-squares derivative in spot-pitch units on a staggered array.
+    let (mut xx, mut xy, mut yy, mut bx, mut by) = (0.0_f64, 0.0, 0.0, 0.0, 0.0);
+    let center = f64::from(values[center]);
+    for (neighbor, dx, dy) in neighbors {
+        if let Some(neighbor) = neighbor {
+            let x = f64::from(dx) * 0.5;
+            let y = f64::from(dy) * (3.0_f64.sqrt() * 0.5);
+            let delta = f64::from(values[neighbor as usize]) - center;
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
+            bx += x * delta;
+            by += y * delta;
+        }
+    }
+    let determinant = xx * yy - xy * xy;
+    if determinant > 1e-12 {
+        (
+            (yy * bx - xy * by) / determinant,
+            (xx * by - xy * bx) / determinant,
+        )
+    } else if xx + yy > 0.0 {
+        (bx / (xx + yy), by / (xx + yy))
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 pub(crate) fn normalize_for_contours(signal_dense: &[f32], spec: HeightMapSpec) -> Vec<f32> {
     let transformed: Vec<f32> = signal_dense
         .par_iter()
@@ -379,4 +475,39 @@ fn map_normalization(args: &RunArgs) -> Result<Normalization, OrchestratorError>
     };
     kira_spatial_3d::validate_normalization(&policy)?;
     Ok(policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_signal, scale_spatial_signal};
+    use crate::cli::SignalKind;
+    use crate::pipeline::grid::{AnalysisIndex, Lattice};
+    use kira_spatial_core::{Field, GridSpec, SpatialDomain};
+
+    #[test]
+    fn linear_gradient_is_invariant_to_hd_bin_pitch() {
+        let domain = SpatialDomain::new_quantized(
+            vec![0, 1, 2],
+            vec![0, 0, 0],
+            None,
+            Some(GridSpec::new(0, 0, 1, 3, 1).unwrap()),
+        )
+        .unwrap();
+        let index = AnalysisIndex::new(&domain).unwrap();
+        for step in [2.0, 8.0, 16.0] {
+            let expression = Field::new(&domain, vec![0.0, step, step * 2.0]).unwrap();
+            let mut gradient = compute_signal(
+                SignalKind::GradMag,
+                Some(&index),
+                Lattice::Square,
+                &expression,
+                None,
+                0.0,
+                0,
+            )
+            .unwrap();
+            scale_spatial_signal(SignalKind::GradMag, step, &mut gradient);
+            assert_eq!(gradient[1], 1.0);
+        }
+    }
 }

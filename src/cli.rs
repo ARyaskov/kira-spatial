@@ -19,10 +19,11 @@ pub(crate) enum Command {
     Run(RunArgs),
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Parser, serde::Serialize)]
 pub(crate) struct RunArgs {
     /// Space Ranger output directory, feature-barcode H5, or feature_slice.h5.
     #[arg(long = "input", visible_alias = "h5")]
+    #[serde(skip)]
     pub(crate) input: PathBuf,
     /// Requested Visium HD bin size in micrometers.
     #[arg(long)]
@@ -35,6 +36,7 @@ pub(crate) struct RunArgs {
     pub(crate) genes: Vec<String>,
     /// Output directory for all generated artifacts.
     #[arg(long)]
+    #[serde(skip)]
     pub(crate) out_dir: PathBuf,
     /// Derived scalar used for 3D projection.
     #[arg(long, value_enum, default_value = "grad-mag")]
@@ -128,6 +130,9 @@ pub(crate) struct RunArgs {
     /// Uses `--stats-permutations`/`--stats-seed`.
     #[arg(long)]
     pub(crate) colocalize: Option<String>,
+    /// Spatial topology. Automatic mode recognizes the staggered classic Visium array.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub(crate) topology: TopologyArg,
     /// Minimum total UMI count per analysis bin, applied before panel fitting and spatial operators.
     #[arg(long, default_value_t = 0.0)]
     pub(crate) min_counts: f32,
@@ -161,27 +166,39 @@ impl RunArgs {
     }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum MatrixSelection {
     Filtered,
     Raw,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TopologyArg {
+    Auto,
+    Square,
+    VisiumHex,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum NormalizeMode {
     None,
     Log1p,
     CpmLog1p,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum PanelMode {
     Sum,
     #[value(alias = "module-score")]
     MeanZscore,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum BinAggregation {
     /// Average the normalized expression of valid fine bins.
     MeanNormalized,
@@ -189,7 +206,8 @@ pub(crate) enum BinAggregation {
     SumCounts,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum SignalKind {
     Raw,
     Gradient,
@@ -209,21 +227,24 @@ pub(crate) enum SignalKind {
     CrossGradient,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum LaplacianVizMode {
     Diverging,
     ZeroCrossings,
     Both,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum HeightModeArg {
     Raw,
     Abs,
     Signed,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum NormalizationArg {
     None,
     Minmax,

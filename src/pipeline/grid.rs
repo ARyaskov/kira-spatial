@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use kira_spatial_core as kcore;
 
+use crate::cli::TopologyArg;
 use crate::error::OrchestratorError;
 
 fn sanitize(v: f32) -> f32 {
@@ -26,6 +27,38 @@ impl AnalysisIndex {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lattice {
+    Square,
+    VisiumHex,
+}
+
+impl Lattice {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Square => "square",
+            Self::VisiumHex => "visium_hex",
+        }
+    }
+}
+
+const HEX_OFFSETS: [(i32, i32); 6] = [(2, 0), (-2, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)];
+
+pub(crate) fn hex_neighbors(
+    grid: &kcore::GridIndex,
+    point: u32,
+) -> Result<[(Option<u32>, i32, i32); 6], OrchestratorError> {
+    let (x, y) = grid.grid_coord_of_bin(point)?;
+    Ok(HEX_OFFSETS.map(|(dx, dy)| {
+        let neighbor = x
+            .checked_add_signed(dx)
+            .zip(y.checked_add_signed(dy))
+            .and_then(|(x, y)| grid.bin_at(x, y))
+            .filter(|&bin| grid.bin_is_valid(bin));
+        (neighbor, dx, dy)
+    }))
+}
+
 pub(crate) struct GridMapping {
     rows: Vec<u32>,
     cols: Vec<u32>,
@@ -36,6 +69,9 @@ pub(crate) struct GridMapping {
     pub(crate) ny: usize,
     pub(crate) origin_x: f32,
     pub(crate) origin_y: f32,
+    pub(crate) cell_step: f32,
+    pub(crate) physical_scale: bool,
+    pub(crate) lattice: Lattice,
 }
 
 impl GridMapping {
@@ -80,6 +116,15 @@ impl GridMapping {
             .and_then(|d| d.checked_add(1))
             .ok_or(OrchestratorError::InvalidInput("invalid grid_row range"))?;
 
+        let pitch = match domain.bin_level {
+            1 => Some(2.0),
+            2 => Some(8.0),
+            3 => Some(16.0),
+            4 => Some(32.0),
+            5 => Some(64.0),
+            _ => None,
+        };
+        let cell_step = pitch.unwrap_or(1.0);
         let dense_indices = dense_indices(rows, cols, min_row, min_col, nx_u32 as usize)?;
         Ok(Self {
             rows: rows.clone(),
@@ -89,10 +134,44 @@ impl GridMapping {
             dense_indices,
             nx: nx_u32 as usize,
             ny: ny_u32 as usize,
-            origin_x: min_col as f32,
-            origin_y: min_row as f32,
+            origin_x: min_col as f32 * cell_step,
+            origin_y: min_row as f32 * cell_step,
+            cell_step,
+            physical_scale: pitch.is_some(),
+            lattice: Lattice::Square,
         })
     }
+    pub(crate) fn select_lattice(
+        &mut self,
+        domain: &kira_spatial_io::SpatialDomain,
+        requested: TopologyArg,
+    ) -> Result<(), OrchestratorError> {
+        let staggered = self
+            .rows
+            .iter()
+            .zip(&self.cols)
+            .all(|(&row, &col)| (row ^ col) & 1 == 0);
+        self.lattice = match requested {
+            TopologyArg::Square => Lattice::Square,
+            TopologyArg::VisiumHex if staggered => Lattice::VisiumHex,
+            TopologyArg::VisiumHex => {
+                return Err(OrchestratorError::InvalidInput(
+                    "Visium hex coordinates must have matching row and column parity",
+                ));
+            }
+            TopologyArg::Auto
+                if domain.bin_level == 0
+                    && domain.coord_system == kira_spatial_io::CoordSystem::Pixel
+                    && staggered
+                    && self.rows.iter().any(|row| (row ^ self.min_row) & 1 == 1) =>
+            {
+                Lattice::VisiumHex
+            }
+            TopologyArg::Auto => Lattice::Square,
+        };
+        Ok(())
+    }
+
     /// Builds a core domain over the same geometry but with an explicit validity
     /// mask (`valid[i] == true` keeps bin `i`). Used to apply a per-bin QC mask
     /// (e.g. minimum library size) so spatial statistics ignore background bins.
@@ -156,16 +235,20 @@ impl GridMapping {
                 "bin-aggregate factor must be >= 2",
             ));
         }
-        let cnx = self.nx.div_ceil(factor as usize);
-        let cny = self.ny.div_ceil(factor as usize);
+        let min_col = self.min_col / factor;
+        let min_row = self.min_row / factor;
+        let max_col = (self.min_col + (self.nx - 1) as u32) / factor;
+        let max_row = (self.min_row + (self.ny - 1) as u32) / factor;
+        let cnx = (max_col - min_col + 1) as usize;
+        let cny = (max_row - min_row + 1) as usize;
 
         let mut cell_index: HashMap<(u32, u32), u32> = HashMap::new();
         let mut crows = Vec::new();
         let mut ccols = Vec::new();
         let mut assign = vec![0_u32; self.rows.len()];
         for i in 0..self.rows.len() {
-            let ccol = (self.cols[i] - self.min_col) / factor;
-            let crow = (self.rows[i] - self.min_row) / factor;
+            let ccol = self.cols[i] / factor;
+            let crow = self.rows[i] / factor;
             let idx = *cell_index.entry((crow, ccol)).or_insert_with(|| {
                 let id = crows.len() as u32;
                 crows.push(crow);
@@ -175,17 +258,22 @@ impl GridMapping {
             assign[i] = idx;
         }
         let n_coarse = crows.len();
-        let dense_indices = dense_indices(&crows, &ccols, 0, 0, cnx)?;
+        let dense_indices = dense_indices(&crows, &ccols, min_row, min_col, cnx)?;
+        let cell_step = self.cell_step * factor as f32;
+        let center_offset = (factor - 1) as f32 * self.cell_step / 2.0;
         let coarse = GridMapping {
             rows: crows,
             cols: ccols,
-            min_row: 0,
-            min_col: 0,
+            min_row,
+            min_col,
             dense_indices,
             nx: cnx,
             ny: cny,
-            origin_x: 0.0,
-            origin_y: 0.0,
+            origin_x: min_col as f32 * cell_step + center_offset,
+            origin_y: min_row as f32 * cell_step + center_offset,
+            cell_step,
+            physical_scale: self.physical_scale,
+            lattice: self.lattice,
         };
         Ok((coarse, assign, n_coarse))
     }
@@ -258,4 +346,33 @@ fn dense_indices(
         ));
     }
     Ok(indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GridMapping;
+    use kira_spatial_io::{CoordSystem, SpatialDomain};
+
+    #[test]
+    fn hd_coarse_bins_keep_absolute_lattice_alignment() {
+        let domain = SpatialDomain::new(
+            vec![100.0, 101.0],
+            vec![100.0, 100.0],
+            Some(vec![5, 5]),
+            Some(vec![7, 8]),
+            vec![0, 1],
+            [true, true].into_iter().collect(),
+            CoordSystem::Pixel,
+            2,
+        )
+        .unwrap();
+        let grid = GridMapping::from_io_domain(&domain).unwrap();
+        let (coarse, assign, count) = grid.coarsen_plan(2).unwrap();
+        assert_eq!(assign, [0, 1]);
+        assert_eq!(count, 2);
+        assert_eq!(coarse.nx, 2);
+        assert_eq!((coarse.origin_x, coarse.origin_y), (52.0, 36.0));
+        assert_eq!(coarse.cell_step, 16.0);
+        assert!(coarse.physical_scale);
+    }
 }

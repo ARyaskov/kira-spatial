@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
-use crate::pipeline::grid::{AnalysisIndex, GridMapping};
+use crate::pipeline::grid::{AnalysisIndex, GridMapping, Lattice, hex_neighbors};
 
 /// Global spatial-autocorrelation summary (serialized to `spatial_stats.json`).
 #[derive(Debug, Serialize)]
@@ -137,6 +137,55 @@ pub(crate) fn build_extras(
     Ok((stats, domains, coloc))
 }
 
+fn statistics_config(
+    lattice: Lattice,
+    radius: u32,
+) -> Result<kcore::SpatialStatsConfig, OrchestratorError> {
+    let neighbor_mode = match lattice {
+        Lattice::Square => kcore::NeighborMode::Rook,
+        // The enum is part of core's serialized configuration contract.
+        // Resolve the new variant without breaking builds against core 0.2.1.
+        Lattice::VisiumHex => serde_json::from_value(serde_json::Value::String(
+            "VisiumHex".to_owned(),
+        ))
+        .map_err(|_| {
+            OrchestratorError::InvalidInput(
+                "Visium hex statistics require a core build with VisiumHex support",
+            )
+        })?,
+    };
+    Ok(kcore::SpatialStatsConfig {
+        neighbor_mode,
+        neighbor_radius: radius,
+        ..Default::default()
+    })
+}
+
+fn hex_graph(index: &kcore::GridIndex) -> Result<kcore::CsrGraph, OrchestratorError> {
+    let mut indptr = vec![0];
+    let mut indices = Vec::new();
+    for point in 0..index.n_bins() {
+        let start = indices.len();
+        if index.bin_is_valid(point) {
+            indices.extend(
+                hex_neighbors(index, point)?
+                    .into_iter()
+                    .filter_map(|(bin, _, _)| bin),
+            );
+            indices[start..].sort_unstable();
+        }
+        indptr.push(u32::try_from(indices.len()).map_err(|_| {
+            OrchestratorError::InvalidInput("Visium hex graph exceeds 32-bit offsets")
+        })?);
+    }
+    Ok(kcore::CsrGraph::with_structure(
+        index.n_bins(),
+        indptr,
+        indices,
+        false,
+    )?)
+}
+
 fn compute_colocalize(
     core_domain: &kcore::SpatialDomain,
     index: &kcore::GridIndex,
@@ -165,10 +214,7 @@ fn compute_colocalize(
 
     let fa = kcore::Field::new(core_domain, va.to_vec())?;
     let fb = kcore::Field::new(core_domain, vb.to_vec())?;
-    let cfg = kcore::SpatialStatsConfig {
-        neighbor_radius: args.neighbor_radius.max(1),
-        ..kcore::SpatialStatsConfig::default()
-    };
+    let cfg = statistics_config(grid.lattice, args.neighbor_radius.max(1))?;
     let res = kcore::compute_bivariate_moran_inference(
         &fa,
         &fb,
@@ -198,10 +244,11 @@ fn compute_colocalize(
             weight_sum: res.weight_sum,
             permutations: args.stats_permutations,
             seed: args.stats_seed,
-            neighbor_mode: if cfg.neighbor_radius > 1 {
-                "euclidean_disk"
-            } else {
-                "rook"
+            neighbor_mode: match (grid.lattice, cfg.neighbor_radius) {
+                (Lattice::VisiumHex, 1) => "visium_hex",
+                (Lattice::VisiumHex, _) => "visium_hex_graph_radius",
+                (Lattice::Square, 1) => "rook",
+                (Lattice::Square, _) => "euclidean_disk",
             },
             neighbor_radius: cfg.neighbor_radius,
             weight_transform: "binary",
@@ -224,7 +271,7 @@ fn compute_spatial_stats(
     grid: &GridMapping,
     args: &RunArgs,
 ) -> Result<SpatialStatsArtifacts, OrchestratorError> {
-    let cfg = kcore::SpatialStatsConfig::default();
+    let cfg = statistics_config(grid.lattice, 1)?;
     let inf = kcore::compute_moran_inference(
         core_gene,
         index,
@@ -255,7 +302,11 @@ fn compute_spatial_stats(
         weight_sum: inf.stats.weight_sum,
         permutations: args.stats_permutations,
         seed: args.stats_seed,
-        neighbor_mode: "rook",
+        neighbor_mode: if grid.lattice == Lattice::VisiumHex {
+            "visium_hex"
+        } else {
+            "rook"
+        },
         n_local_significant_q05: n_sig,
         n_local_moran_significant_q05: moran_q.iter().filter(|&&q| q < 0.05).count() as u32,
         n_local_getis_significant_q05: getis_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32,
@@ -279,14 +330,18 @@ fn compute_domains(
     args: &RunArgs,
 ) -> Result<DomainArtifacts, OrchestratorError> {
     // Queen (8-neighbour) spatial adjacency, symmetric, tissue bins only.
-    let graph = kcore::build_grid_adjacency(
-        index,
-        core_gene.domain(),
-        kcore::GridAdjacency::Eight,
-        false,
-        true,
-        None,
-    )?;
+    let graph = if grid.lattice == Lattice::VisiumHex {
+        hex_graph(index)?
+    } else {
+        kcore::build_grid_adjacency(
+            index,
+            core_gene.domain(),
+            kcore::GridAdjacency::Eight,
+            false,
+            true,
+            None,
+        )?
+    };
     let values: Vec<f64> = core_gene.values().iter().map(|&v| v as f64).collect();
     let res = kcore::detect_domains(
         &graph,
