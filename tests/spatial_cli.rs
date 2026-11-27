@@ -801,3 +801,65 @@ fn matrix_projection_is_rejected_before_allocating_an_oversized_panel() {
     );
     assert!(!out.join("run.json").exists());
 }
+
+#[test]
+fn cropped_visium_uses_slide_topology_after_binary_roundtrip() {
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    fs::create_dir(root.join("spatial")).unwrap();
+    fs::write(root.join("features.tsv"), "id_a\tA\tGene Expression\n").unwrap();
+    fs::write(root.join("barcodes.tsv"), "b1\nb2\n").unwrap();
+    fs::write(
+        root.join("matrix.mtx"),
+        "%%MatrixMarket matrix coordinate integer general\n1 2 1\n1 2 3\n",
+    )
+    .unwrap();
+    fs::write(root.join("spatial/tissue_positions.csv"), "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\nb1,1,0,0,10,10\nb2,1,0,2,10,20\nunused,0,1,1,19,15\n").unwrap();
+    let binary = root.join("crop.kira-spatial.bin");
+    let dataset =
+        kira_spatial_io::Dataset::open_10x(root, kira_spatial_io::LoadConfig::default()).unwrap();
+    assert_eq!(
+        dataset.metadata_json()["tenx"]["spatial_topology"],
+        "visium_hex"
+    );
+    dataset.export_kira_bin(&binary).unwrap();
+    for (name, input, topology, expected) in [
+        ("direct", root.as_path(), "auto", 2.0),
+        ("cache", binary.as_path(), "auto", 2.0),
+        ("explicit", binary.as_path(), "square", 0.0),
+    ] {
+        let out = root.join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(input)
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                "A",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--spatial-stats",
+                "--stats-scope",
+                "observed",
+                "--topology",
+                topology,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let stats: Value =
+            serde_json::from_slice(&fs::read(artifact(&out, "spatial_stats.json")).unwrap())
+                .unwrap();
+        assert_eq!(stats["weight_sum"], expected);
+        if expected > 0.0 {
+            assert_eq!(stats["global_moran_i"], -1.0);
+        }
+    }
+}

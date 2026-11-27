@@ -27,18 +27,19 @@ pub fn load_10x_h5<P: AsRef<Path>>(path: P, cfg: LoadConfig) -> Result<Dataset, 
     let barcodes = barcodes::load_barcodes(&h5)?;
     let feature_build = features::load_features(&h5)?;
 
-    let mut spatial_domain = match &paths.spatial_input {
+    let (mut spatial_domain, topology) = match &paths.spatial_input {
         discover::SpatialInput::TissuePositions(csv_path) => {
             spatial::load_spatial_domain(csv_path, &barcodes, &cfg)?
         }
         #[cfg(feature = "parquet")]
-        discover::SpatialInput::Parquet(parquet_path) => {
+        discover::SpatialInput::Parquet(parquet_path) => (
             crate::input::parquet::spatial_mapping::load_spatial_domain_from_mapping_parquet(
                 parquet_path,
                 &barcodes,
                 &cfg,
-            )?
-        }
+            )?,
+            Some("square"),
+        ),
     };
     let sort_result = sort_bins(&mut spatial_domain)?;
 
@@ -83,6 +84,7 @@ pub fn load_10x_h5<P: AsRef<Path>>(path: P, cfg: LoadConfig) -> Result<Dataset, 
         },
         "tenx": {
             "has_spatial": true,
+            "spatial_topology": topology,
             "duplicate_policy": "sum-per-bin-gene"
         }
     }));

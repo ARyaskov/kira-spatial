@@ -124,7 +124,14 @@ pub(crate) fn compute_signal_dense_from_dataset(
         library_features.as_deref(),
     )?;
 
-    let result = analyze(args, io_domain, per_gene, libsize, csr_bytes);
+    let result = analyze(
+        args,
+        io_domain,
+        per_gene,
+        libsize,
+        csr_bytes,
+        Some(dataset.metadata_json()),
+    );
     log_timing("dataset_path_total", t_total);
     result
 }
@@ -227,7 +234,14 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
         require_library_sizes,
         args.memory_budget_mb,
     )?;
-    analyze(args, &loaded.domain, loaded.values, loaded.library_sizes, 0)
+    analyze(
+        args,
+        &loaded.domain,
+        loaded.values,
+        loaded.library_sizes,
+        0,
+        None,
+    )
 }
 
 fn analyze(
@@ -236,11 +250,17 @@ fn analyze(
     mut per_gene: Vec<Vec<f32>>,
     libsize: Option<Vec<f32>>,
     resident_csr: usize,
+    metadata: Option<&serde_json::Value>,
 ) -> Result<LoadedSignal, OrchestratorError> {
     let analysis_input_digest =
         super::manifest::analysis_input_digest(io_domain, &per_gene, libsize.as_deref());
     let mut grid = GridMapping::from_io_domain(io_domain)?;
-    grid.select_lattice(io_domain, args.topology)?;
+    let topology = match metadata.and_then(|meta| meta["tenx"]["spatial_topology"].as_str()) {
+        Some("visium_hex") => Some(Lattice::VisiumHex),
+        Some("square") => Some(Lattice::Square),
+        _ => None,
+    };
+    grid.select_lattice(io_domain, args.topology, topology)?;
     if grid.lattice == Lattice::VisiumHex && args.bin_aggregate > 1 {
         return Err(OrchestratorError::InvalidInput(
             "square bin aggregation requires square coordinates",

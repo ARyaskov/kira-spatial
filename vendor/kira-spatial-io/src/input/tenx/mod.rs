@@ -57,7 +57,7 @@ pub(crate) fn load_10x_mtx<P: AsRef<Path>>(
     let mut effective_cfg = cfg.clone();
     effective_cfg.bin_level = effective_bin_level;
 
-    let mut spatial_domain =
+    let (mut spatial_domain, topology) =
         spatial::load_spatial_domain(&paths.spatial_positions, &barcodes, &effective_cfg)?;
     let sort_result = sort_bins(&mut spatial_domain)?;
 
@@ -100,6 +100,7 @@ pub(crate) fn load_10x_mtx<P: AsRef<Path>>(
         },
         "tenx": {
             "has_spatial": true,
+            "spatial_topology": topology,
             "duplicate_policy": "sum-per-bin-gene",
             "hd": bin_size_um.is_some(),
             "bin_size_um": bin_size_um.unwrap_or(0),

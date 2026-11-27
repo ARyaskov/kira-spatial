@@ -36,7 +36,7 @@ pub fn load_spatial_domain(
     path: &Path,
     barcodes: &[String],
     cfg: &LoadConfig,
-) -> Result<SpatialDomain, SpatialIoError> {
+) -> Result<(SpatialDomain, Option<&'static str>), SpatialIoError> {
     let mut barcode_to_idx = HashMap::with_capacity(barcodes.len());
     for (idx, barcode) in barcodes.iter().enumerate() {
         if barcode_to_idx.insert(barcode.as_str(), idx).is_some() {
@@ -54,7 +54,11 @@ pub fn load_spatial_domain(
     let mut tissue_mask = BitVec::repeat(false, n);
     let mut seen = vec![false; n];
 
+    let mut staggered = true;
+    let mut observed_parities = 0_u8;
     let mut record = |barcode: &str, position: TissuePosition| {
+        observed_parities |= 1 << (position.row & 1);
+        staggered &= (position.row ^ position.col) & 1 == 0;
         let Some(&idx) = barcode_to_idx.get(barcode) else {
             return Ok(());
         };
@@ -98,7 +102,14 @@ pub fn load_spatial_domain(
     }
 
     let bin_id: Vec<u32> = (0..(n as u32)).collect();
-    SpatialDomain::new(
+    let topology = if cfg.bin_level.unwrap_or(0) > 0 || !staggered {
+        Some("square")
+    } else if observed_parities == 3 {
+        Some("visium_hex")
+    } else {
+        None
+    };
+    let domain = SpatialDomain::new(
         x,
         y,
         Some(grid_row),
@@ -107,7 +118,8 @@ pub fn load_spatial_domain(
         tissue_mask,
         CoordSystem::Pixel,
         cfg.bin_level.unwrap_or(0),
-    )
+    )?;
+    Ok((domain, topology))
 }
 
 fn visit_csv_positions(

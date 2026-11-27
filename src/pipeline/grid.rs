@@ -152,30 +152,34 @@ impl GridMapping {
         &mut self,
         domain: &kira_spatial_io::SpatialDomain,
         requested: TopologyArg,
+        source_topology: Option<Lattice>,
     ) -> Result<(), OrchestratorError> {
         let staggered = self
             .rows
             .iter()
             .zip(&self.cols)
             .all(|(&row, &col)| (row ^ col) & 1 == 0);
-        self.lattice = match requested {
+        let selected = match requested {
             TopologyArg::Square => Lattice::Square,
-            TopologyArg::VisiumHex if staggered => Lattice::VisiumHex,
-            TopologyArg::VisiumHex => {
-                return Err(OrchestratorError::InvalidInput(
-                    "Visium hex coordinates must have matching row and column parity",
-                ));
-            }
-            TopologyArg::Auto
+            TopologyArg::VisiumHex => Lattice::VisiumHex,
+            TopologyArg::Auto => source_topology.unwrap_or_else(|| {
                 if domain.bin_level == 0
                     && domain.coord_system == kira_spatial_io::CoordSystem::Pixel
                     && staggered
-                    && self.rows.iter().any(|row| (row ^ self.min_row) & 1 == 1) =>
-            {
-                Lattice::VisiumHex
-            }
-            TopologyArg::Auto => Lattice::Square,
+                    && self.rows.iter().any(|row| (row ^ self.min_row) & 1 == 1)
+                {
+                    Lattice::VisiumHex
+                } else {
+                    Lattice::Square
+                }
+            }),
         };
+        if selected == Lattice::VisiumHex && !staggered {
+            return Err(OrchestratorError::InvalidInput(
+                "Visium hex coordinates must have matching row and column parity",
+            ));
+        }
+        self.lattice = selected;
         self.hex_locations = (self.lattice == Lattice::VisiumHex).then(|| {
             let (units, actual) = match domain.coord_system {
                 kira_spatial_io::CoordSystem::Pixel => ("full-resolution-pixel", true),
