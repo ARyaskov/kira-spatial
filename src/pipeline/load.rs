@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use kira_spatial_core as kcore;
-use kira_spatial_io::{BinsCsr, Dataset};
+use kira_spatial_io::{BinsCsr, Dataset, FeatureRow};
 
 use crate::cli::{BinAggregation, NormalizeMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
@@ -91,19 +91,72 @@ pub(crate) fn compute_signal_dense_from_dataset(
         .iter()
         .map(|gene| find_gene_id(features, gene))
         .collect::<Result<Vec<_>, _>>()?;
-    let (per_gene, libsize) = load_matrix_fields(io_expr, &gene_ids, io_domain.len())?;
+    let library_features = if requires_raw_totals(args) {
+        if io_expr.normalized {
+            return Err(OrchestratorError::InvalidInput(
+                "count QC and library-size normalization require an unnormalized matrix",
+            ));
+        }
+        Some(library_features(features, &gene_ids)?)
+    } else {
+        None
+    };
+    let (per_gene, libsize) = load_matrix_fields(
+        io_expr,
+        &gene_ids,
+        io_domain.len(),
+        library_features.as_deref(),
+    )?;
 
-    let result = analyze(args, io_domain, per_gene, Some(libsize));
+    let result = analyze(args, io_domain, per_gene, libsize);
     log_timing("dataset_path_total", t_total);
     result
 }
 
-type MatrixFields = (Vec<Vec<f32>>, Vec<f32>);
+fn requires_raw_totals(args: &RunArgs) -> bool {
+    args.normalize == NormalizeMode::CpmLog1p || args.min_counts > 0.0
+}
+
+fn library_features(
+    features: &[FeatureRow],
+    selected: &[u32],
+) -> Result<Vec<bool>, OrchestratorError> {
+    let Some(first) = selected.first() else {
+        return Err(OrchestratorError::InvalidInput(
+            "select at least one feature",
+        ));
+    };
+    let assay = &features[*first as usize].feature_type;
+    if selected
+        .iter()
+        .any(|&id| features[id as usize].feature_type != *assay)
+    {
+        return Err(OrchestratorError::InvalidInput(
+            "library-size normalization and count QC require a single feature type; analyze feature types separately",
+        ));
+    }
+    if assay.is_empty()
+        && features
+            .iter()
+            .any(|feature| !feature.feature_type.is_empty())
+    {
+        return Err(OrchestratorError::InvalidInput(
+            "selected features have unknown types in a mixed-feature matrix",
+        ));
+    }
+    Ok(features
+        .iter()
+        .map(|feature| feature.feature_type == *assay)
+        .collect())
+}
+
+type MatrixFields = (Vec<Vec<f32>>, Option<Vec<f32>>);
 
 fn load_matrix_fields(
     expr: &BinsCsr,
     gene_ids: &[u32],
     n_bins: usize,
+    library_features: Option<&[bool]>,
 ) -> Result<MatrixFields, OrchestratorError> {
     if n_bins != expr.n_bins as usize || expr.indptr.len() != n_bins + 1 {
         return Err(OrchestratorError::InvalidInput(
@@ -111,7 +164,7 @@ fn load_matrix_fields(
         ));
     }
     let mut per_gene = vec![vec![0.0; n_bins]; gene_ids.len()];
-    let mut libsize = Vec::with_capacity(n_bins);
+    let mut libsize = library_features.map(|mask| (mask, Vec::with_capacity(n_bins)));
     for bin in 0..n_bins {
         let range = usize::try_from(expr.indptr.get(bin))
             .ok()
@@ -129,22 +182,29 @@ fn load_matrix_fields(
                 field[bin] = values[position];
             }
         }
-        let sum: f64 = values
-            .iter()
-            .copied()
-            .filter(|&value| value > 0.0 && value.is_finite())
-            .map(f64::from)
-            .sum();
-        libsize.push(sum as f32);
+        if let Some((features, totals)) = &mut libsize {
+            let mut total = 0.0_f64;
+            for (&id, &value) in indices.iter().zip(values) {
+                let keep = features
+                    .get(id as usize)
+                    .ok_or(OrchestratorError::InvalidInput(
+                        "CSR feature index is outside the feature table",
+                    ))?;
+                if *keep {
+                    total += f64::from(value);
+                }
+            }
+            totals.push(total as f32);
+        }
     }
-    Ok((per_gene, libsize))
+    Ok((per_gene, libsize.map(|(_, totals)| totals)))
 }
 
 pub(crate) fn compute_signal_dense_from_feature_slice(
     args: &RunArgs,
     input: &crate::feature_slice::FeatureSliceInput,
 ) -> Result<LoadedSignal, OrchestratorError> {
-    let require_library_sizes = args.normalize == NormalizeMode::CpmLog1p || args.min_counts > 0.0;
+    let require_library_sizes = requires_raw_totals(args);
     let loaded = crate::feature_slice::load_slices(input, &args.genes, require_library_sizes)?;
     analyze(args, &loaded.domain, loaded.values, loaded.library_sizes)
 }
@@ -276,18 +336,44 @@ fn analyze(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_bin_aggregate, load_matrix_fields};
+    use super::{apply_bin_aggregate, library_features, load_matrix_fields};
     use crate::{cli::BinAggregation, pipeline::grid::GridMapping};
-    use kira_spatial_io::{BinsCsr, CoordSystem, Indptr, SpatialDomain};
+    use kira_spatial_io::{BinsCsr, CoordSystem, FeatureRow, Indptr, SpatialDomain};
 
     #[test]
     fn reads_compact_and_wide_csr_without_changing_fields() {
         for offsets in [Indptr::U32(vec![0, 2, 2, 3]), Indptr::U64(vec![0, 2, 2, 3])] {
             let csr = BinsCsr::new(offsets, vec![0, 2, 1], vec![2.0, 5.0, 9.0], 3, 3, 3, false);
-            let (fields, totals) = load_matrix_fields(&csr, &[2, 1], 3).unwrap();
+            let (fields, totals) = load_matrix_fields(&csr, &[2, 1], 3, Some(&[true; 3])).unwrap();
             assert_eq!(fields, [vec![5.0, 0.0, 0.0], vec![0.0, 0.0, 9.0]]);
-            assert_eq!(totals, [7.0, 0.0, 9.0]);
+            assert_eq!(totals.unwrap(), [7.0, 0.0, 9.0]);
         }
+    }
+
+    #[test]
+    fn library_size_stays_within_the_selected_assay() {
+        let features = ["Gene Expression", "Antibody Capture", "Gene Expression"]
+            .into_iter()
+            .enumerate()
+            .map(|(id, kind)| {
+                FeatureRow::new(id as u32, id.to_string(), id.to_string(), kind.to_owned())
+            })
+            .collect::<Vec<_>>();
+        let csr = BinsCsr::new(
+            Indptr::U32(vec![0, 3]),
+            vec![0, 1, 2],
+            vec![2.0, 100.0, 3.0],
+            1,
+            3,
+            3,
+            false,
+        );
+        let mask = library_features(&features, &[0]).unwrap();
+        let (fields, totals) = load_matrix_fields(&csr, &[0], 1, Some(&mask)).unwrap();
+        assert_eq!(fields, [vec![2.0]]);
+        assert_eq!(totals, Some(vec![5.0]));
+        assert!(library_features(&features, &[0, 1]).is_err());
+        assert_eq!(load_matrix_fields(&csr, &[0, 1], 1, None).unwrap().1, None);
     }
 
     #[test]

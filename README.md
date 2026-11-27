@@ -24,7 +24,10 @@ By default the command generates only per-gene images.
 
 Visium HD feature slices use the tissue mask in `/masks/filtered` and total
 UMIs in `/umis/total`. For files without total UMIs, choose `--normalize log1p`
-or `--normalize none` and omit count QC.
+or `--normalize none` and omit count QC. For feature-barcode matrices, count
+QC and library-size normalization use all features of the selected type
+(for example, all Gene Expression features for an RNA panel). Analyze
+assays separately when using library-size normalization or count QC.
 
 Use `--genes` with a comma-separated list to aggregate multiple genes, for example `--genes EPCAM,KRT19,MSLN`.
 
