@@ -16,29 +16,6 @@ fn log1p_nonneg(v: f32) -> f32 {
     (1.0_f32 + x).ln()
 }
 
-/// Per-bin library sizes (total counts per bin) from a bin-major CSR.
-///
-/// `indptr[bin]..indptr[bin+1]` are the non-zero entries of `data` for that bin.
-pub(crate) fn bin_library_sizes(indptr: &[u64], data: &[f32]) -> Vec<f32> {
-    if indptr.len() < 2 {
-        return Vec::new();
-    }
-    let n_bins = indptr.len() - 1;
-    let mut out = vec![0.0_f32; n_bins];
-    for (bin, slot) in out.iter_mut().enumerate() {
-        let lo = indptr[bin] as usize;
-        let hi = indptr[bin + 1] as usize;
-        let mut acc = 0.0_f64;
-        for &v in &data[lo..hi.min(data.len())] {
-            if v.is_finite() && v > 0.0 {
-                acc += v as f64;
-            }
-        }
-        *slot = acc as f32;
-    }
-    out
-}
-
 /// Apply per-bin normalization to one gene's dense values in place.
 /// `libsize` (per bin total counts) is required for CPM; when absent, the
 /// `CpmLog1p` mode degrades to `Log1p`.

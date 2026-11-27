@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use kira_spatial_core as kcore;
-use kira_spatial_io::{Dataset, LoadConfig};
+use kira_spatial_io::{BinsCsr, Dataset, LoadConfig};
 
 use crate::cli::{RunArgs, SignalKind};
 use crate::error::OrchestratorError;
@@ -109,45 +109,58 @@ pub(crate) fn compute_signal_dense_from_dataset(
     let io_expr = dataset.expression_csr();
     let features = &dataset.features().rows;
 
-    let grid = GridMapping::from_io_domain(io_domain)?;
-    let core_domain = grid.to_core_domain(io_domain)?;
-
-    let mut core_indptr = Vec::with_capacity(io_expr.indptr.len());
-    for i in 0..io_expr.indptr.len() {
-        let p = io_expr.indptr.get(i);
-        core_indptr.push(
-            u32::try_from(p)
-                .map_err(|_| OrchestratorError::InvalidInput("csr indptr does not fit u32"))?,
-        );
-    }
-    let core_expr_view = kcore::BinMajorCsrView::new(
-        io_expr.n_bins,
-        io_expr.n_genes,
-        &core_indptr,
-        &io_expr.indices,
-        &io_expr.data,
-    );
-
-    // Per-bin library sizes (total counts over ALL genes) for CPM normalization.
-    let indptr_u64 = io_expr.indptr.to_u64_vec();
-    let libsize = crate::pipeline::normalize::bin_library_sizes(&indptr_u64, &io_expr.data);
-
-    // Build each requested gene's field in canonical bin order.
-    let mut per_gene = Vec::<Vec<f32>>::with_capacity(args.genes.len());
-    for gene in &args.genes {
-        let gene_id = find_gene_id(features, gene)?;
-        let gene_field = kcore::build_gene_field(
-            &core_domain,
-            &core_expr_view,
-            gene_id,
-            kcore::GeneFieldConfig::default(),
-        )?;
-        per_gene.push(gene_field.values().to_vec());
-    }
+    let gene_ids = args
+        .genes
+        .iter()
+        .map(|gene| find_gene_id(features, gene))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (per_gene, libsize) = load_matrix_fields(io_expr, &gene_ids, io_domain.len())?;
 
     let result = analyze(args, io_domain, per_gene, Some(libsize));
     log_timing("dataset_path_total", t_total);
     result
+}
+
+type MatrixFields = (Vec<Vec<f32>>, Vec<f32>);
+
+fn load_matrix_fields(
+    expr: &BinsCsr,
+    gene_ids: &[u32],
+    n_bins: usize,
+) -> Result<MatrixFields, OrchestratorError> {
+    if n_bins != expr.n_bins as usize || expr.indptr.len() != n_bins + 1 {
+        return Err(OrchestratorError::InvalidInput(
+            "CSR bin count does not match the spatial domain",
+        ));
+    }
+    let mut per_gene = vec![vec![0.0; n_bins]; gene_ids.len()];
+    let mut libsize = Vec::with_capacity(n_bins);
+    for bin in 0..n_bins {
+        let range = usize::try_from(expr.indptr.get(bin))
+            .ok()
+            .zip(usize::try_from(expr.indptr.get(bin + 1)).ok())
+            .map(|(start, end)| start..end)
+            .ok_or(OrchestratorError::InvalidInput(
+                "CSR offset exceeds this platform's address space",
+            ))?;
+        let (Some(indices), Some(values)) = (expr.indices.get(range.clone()), expr.data.get(range))
+        else {
+            return Err(OrchestratorError::InvalidInput("invalid CSR row bounds"));
+        };
+        for (&gene_id, field) in gene_ids.iter().zip(&mut per_gene) {
+            if let Ok(position) = indices.binary_search(&gene_id) {
+                field[bin] = values[position];
+            }
+        }
+        let sum: f64 = values
+            .iter()
+            .copied()
+            .filter(|&value| value > 0.0 && value.is_finite())
+            .map(f64::from)
+            .sum();
+        libsize.push(sum as f32);
+    }
+    Ok((per_gene, libsize))
 }
 
 pub(crate) fn compute_signal_dense_from_feature_slice(
@@ -411,4 +424,20 @@ fn analyze(
         domains,
         coloc,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_matrix_fields;
+    use kira_spatial_io::{BinsCsr, Indptr};
+
+    #[test]
+    fn reads_compact_and_wide_csr_without_changing_fields() {
+        for offsets in [Indptr::U32(vec![0, 2, 2, 3]), Indptr::U64(vec![0, 2, 2, 3])] {
+            let csr = BinsCsr::new(offsets, vec![0, 2, 1], vec![2.0, 5.0, 9.0], 3, 3, 3, false);
+            let (fields, totals) = load_matrix_fields(&csr, &[2, 1], 3).unwrap();
+            assert_eq!(fields, [vec![5.0, 0.0, 0.0], vec![0.0, 0.0, 9.0]]);
+            assert_eq!(totals, [7.0, 0.0, 9.0]);
+        }
+    }
 }
