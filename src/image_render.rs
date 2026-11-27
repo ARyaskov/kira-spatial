@@ -13,10 +13,11 @@ use crate::pipeline::{
     GridMapping, build_height_spec, normalize_for_contours, percentile_from_sorted,
 };
 
-pub(crate) fn write_per_gene_signal_webps(
+pub(crate) fn write_signal_webps(
     args: &RunArgs,
     grid: &GridMapping,
     per_gene_signal_dense: &[(String, Vec<f32>)],
+    surface: &[f32],
 ) -> Result<Vec<String>, OrchestratorError> {
     let width = u32::try_from(grid.nx)
         .map_err(|_| OrchestratorError::InvalidInput("image width does not fit u32"))?;
@@ -26,7 +27,13 @@ pub(crate) fn write_per_gene_signal_webps(
 
     let mut names = HashSet::with_capacity(per_gene_signal_dense.len());
     let mut files = Vec::with_capacity(per_gene_signal_dense.len());
-    for (gene, signal_dense) in per_gene_signal_dense {
+    let pair = (args.signal == SignalKind::CrossGradient).then_some(("pair", surface));
+    let images = pair.into_iter().chain(
+        per_gene_signal_dense
+            .iter()
+            .map(|(name, values)| (name.as_str(), values.as_slice())),
+    );
+    for (gene, signal_dense) in images {
         if signal_dense.len() != grid.nx * grid.ny {
             return Err(OrchestratorError::InvalidInput(
                 "per-gene signal length does not match grid shape",
@@ -36,7 +43,7 @@ pub(crate) fn write_per_gene_signal_webps(
         {
             gaussian_blur_2d(signal_dense, grid.nx, grid.ny, args.laplacian_sigma)
         } else {
-            signal_dense.clone()
+            signal_dense.to_vec()
         };
 
         let mut mapped = normalize_for_contours(&signal_for_image, height_spec);
@@ -202,7 +209,11 @@ pub(crate) fn write_per_gene_signal_webps(
         }
 
         let stem = sanitize_gene_filename(gene);
-        let mut file = format!("gene.{stem}.webp");
+        let mut file = if pair.is_some() {
+            "pair.webp".to_owned()
+        } else {
+            format!("gene.{stem}.webp")
+        };
         let mut suffix = 2;
         while !names.insert(file.clone()) {
             file = format!("gene.{stem}.{suffix}.webp");

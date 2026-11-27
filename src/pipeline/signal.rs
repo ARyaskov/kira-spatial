@@ -99,7 +99,8 @@ pub(crate) fn scale_spatial_signal(kind: SignalKind, step: f32, signal: &mut [f3
         | SignalKind::Curl
         | SignalKind::HessianRidge
         | SignalKind::HessianValley
-        | SignalKind::CrossGradient => (step * step).recip(),
+        | SignalKind::CrossGradient
+        | SignalKind::CrossGradientPanel => (step * step).recip(),
         SignalKind::DistanceTransform => step,
         // Scale-normalized LoG (gamma = 1), coherence, labels and counts
         // retain their output units under an isotropic change of cell pitch.
@@ -311,7 +312,7 @@ pub(crate) fn compute_signal(
             }
             Ok(out)
         }
-        SignalKind::CrossGradient => {
+        SignalKind::CrossGradient | SignalKind::CrossGradientPanel => {
             let other = other_field.ok_or(OrchestratorError::InvalidInput(
                 "cross-gradient requires two fields (provide at least two values in --genes)",
             ))?;
@@ -335,13 +336,20 @@ fn hex_signal(
 ) -> Result<Vec<f32>, OrchestratorError> {
     if !matches!(
         kind,
-        SignalKind::Gradient | SignalKind::GradMag | SignalKind::CrossGradient
+        SignalKind::Gradient
+            | SignalKind::GradMag
+            | SignalKind::CrossGradient
+            | SignalKind::CrossGradientPanel
     ) {
         return Err(OrchestratorError::InvalidInput(
             "this signal requires a square lattice; Visium hex supports raw, gradient and cross-gradient",
         ));
     }
-    if kind == SignalKind::CrossGradient && other.is_none() {
+    if matches!(
+        kind,
+        SignalKind::CrossGradient | SignalKind::CrossGradientPanel
+    ) && other.is_none()
+    {
         return Err(OrchestratorError::InvalidInput(
             "cross-gradient requires two fields",
         ));

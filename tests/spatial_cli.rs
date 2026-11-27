@@ -863,3 +863,79 @@ fn cropped_visium_uses_slide_topology_after_binary_roundtrip() {
         }
     }
 }
+
+#[test]
+fn cross_gradient_uses_the_same_explicit_pair_for_image_and_mesh() {
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    fs::create_dir(root.join("spatial")).unwrap();
+    fs::write(
+        root.join("features.tsv"),
+        "a\tA\tGene Expression\nb\tB\tGene Expression\nc\tC\tGene Expression\n",
+    )
+    .unwrap();
+    fs::write(root.join("barcodes.tsv"), "b1\nb2\nb3\nb4\n").unwrap();
+    fs::write(root.join("spatial/tissue_positions.csv"), "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\nb1,1,0,0,0,0\nb2,1,0,1,0,1\nb3,1,1,0,1,0\nb4,1,1,1,1,1\n").unwrap();
+    fs::write(root.join("matrix.mtx"), "%%MatrixMarket matrix coordinate integer general\n3 4 12\n1 1 1\n2 1 1\n3 1 1\n1 2 2\n2 2 1\n3 2 10\n1 3 1\n2 3 2\n3 3 1\n1 4 2\n2 4 2\n3 4 10\n").unwrap();
+    let run = |name: &str, genes: &str, signal: &str, pair: Option<&str>| {
+        let out = root.join(name);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kira-spatial"));
+        cmd.args(["run", "--input"])
+            .arg(root)
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                genes,
+                "--signal",
+                signal,
+                "--normalize",
+                "none",
+                "--normalization",
+                "none",
+                "--height-mode",
+                "raw",
+                "--z-scale",
+                "1",
+                "--extended",
+                "--no-contours",
+            ]);
+        if let Some(pair) = pair {
+            cmd.args(["--cross-gradient-pair", pair]);
+        }
+        let result = cmd.output().unwrap();
+        (out, result)
+    };
+    let (ambiguous, result) = run("ambiguous", "A,B,C", "cross-gradient", None);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("exactly two genes"));
+    assert!(!ambiguous.join("run.json").exists());
+    let check = |name: &str, genes: &str, pair: Option<&str>, expected: f32| {
+        let (out, result) = run(name, genes, "cross-gradient", pair);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let mesh = fs::read(artifact(&out, "mesh.k3d.bin")).unwrap();
+        for point in mesh[..48].as_chunks::<12>().0 {
+            let z = f32::from_le_bytes(point[8..12].try_into().unwrap());
+            assert_eq!(z, expected);
+        }
+        assert!(!artifact(&out, "gene.A.webp").exists());
+        (fs::read(artifact(&out, "pair.webp")).unwrap(), mesh)
+    };
+    assert_eq!(
+        check("ab", "A,B", None, 1.0),
+        check("abc", "C,A,B", Some("A,B"), 1.0)
+    );
+    check("ac", "A,B,C", Some("A,C"), 0.0);
+    let (out, result) = run("panel", "A,B,C", "cross-gradient-panel", None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(artifact(&out, "gene.C.webp").is_file());
+    assert!(!artifact(&out, "pair.webp").exists());
+}

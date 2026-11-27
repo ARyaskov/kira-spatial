@@ -174,4 +174,8 @@ kira-spatial.exe run --h5 .\feature_slice.h5 --genes EPCAM,KRT8,KRT19,CDH1,ESR1,
 
 ### CrossGradient
 
-`cross-gradient` is a pairwise operator. In the current CLI implementation it uses the first two genes from `--genes`, so run it as a focused comparison between two specific markers rather than the full aggregate panel.
+For cross-gradient, pass exactly two genes in --genes or select a pair with
+`--cross-gradient-pair A,B` when the panel contains additional genes. The
+same pair determines pair.webp, the heightmap and contours. Use the separate
+cross-gradient-panel signal to compare each gene with the aggregate panel.
+Its surface shows the mean of the per-gene cross-gradient magnitudes.

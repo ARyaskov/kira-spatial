@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
-use crate::image_render::write_per_gene_signal_webps;
+use crate::image_render::write_signal_webps;
 use crate::input::Input;
 use load::{compute_signal_dense_from_dataset, compute_signal_dense_from_feature_slice};
 use render::render_outputs;
@@ -78,7 +78,7 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
     log_timing("load+signal", t_load_signal);
 
     let t_webp = Instant::now();
-    let mut files = write_per_gene_signal_webps(&args, &grid, &per_gene_signal_dense)?;
+    let mut files = write_signal_webps(&args, &grid, &per_gene_signal_dense, &signal_dense)?;
     log_timing("per_gene_webps", t_webp);
 
     if let Some(stats) = &stats {

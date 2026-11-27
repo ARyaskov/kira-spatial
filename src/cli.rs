@@ -44,6 +44,9 @@ pub(crate) struct RunArgs {
     /// Derived scalar used for 3D projection.
     #[arg(long, value_enum, default_value = "grad-mag")]
     pub(crate) signal: SignalKind,
+    /// Explicit pair for cross-gradient, selected from --genes, in the form A,B.
+    #[arg(long)]
+    pub(crate) cross_gradient_pair: Option<String>,
     /// Height interpretation mode before normalization.
     #[arg(long, value_enum, default_value = "abs")]
     pub(crate) height_mode: HeightModeArg,
@@ -156,6 +159,53 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
+    pub(crate) fn cross_gradient_indices(
+        &self,
+    ) -> Result<Option<[usize; 2]>, crate::error::OrchestratorError> {
+        use crate::error::OrchestratorError;
+        if self.signal != SignalKind::CrossGradient {
+            return if self.cross_gradient_pair.is_some() {
+                Err(OrchestratorError::InvalidInput(
+                    "--cross-gradient-pair requires --signal cross-gradient",
+                ))
+            } else {
+                Ok(None)
+            };
+        }
+        let names = if let Some(raw) = &self.cross_gradient_pair {
+            raw.split_once(',')
+                .map(|(first, second)| (first.trim(), second.trim()))
+                .filter(|(first, second)| {
+                    !first.is_empty() && !second.is_empty() && !second.contains(',')
+                })
+        } else if let [first, second] = self.genes.as_slice() {
+            Some((first.as_str(), second.as_str()))
+        } else {
+            None
+        };
+        let Some((first, second)) = names else {
+            return Err(OrchestratorError::InvalidInput(
+                "cross-gradient requires exactly two genes or --cross-gradient-pair A,B",
+            ));
+        };
+        if first == second {
+            return Err(OrchestratorError::InvalidInput(
+                "cross-gradient requires two distinct gene selectors",
+            ));
+        }
+        let index = |name: &str| {
+            self.genes
+                .iter()
+                .position(|gene| gene == name)
+                .ok_or_else(|| {
+                    OrchestratorError::InvalidInputOwned(format!(
+                        "cross-gradient gene {name:?} must be in --genes"
+                    ))
+                })
+        };
+        Ok(Some([index(first)?, index(second)?]))
+    }
+
     /// Parsed `--colocalize` gene pair, if provided and well-formed.
     pub(crate) fn colocalize_pair(&self) -> Option<(String, String)> {
         let raw = self.colocalize.as_ref()?;
@@ -250,6 +300,7 @@ pub(crate) enum SignalKind {
     Diffusion,
     MultiscaleLog,
     CrossGradient,
+    CrossGradientPanel,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]

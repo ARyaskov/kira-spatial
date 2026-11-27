@@ -325,7 +325,8 @@ fn analyze(
         .iter()
         .map(|values| kcore::Field::new(&core_domain, values.clone()))
         .collect::<Result<Vec<_>, _>>()?;
-    let cross_gradient = args.signal == SignalKind::CrossGradient;
+    let pair = args.cross_gradient_indices()?;
+    let against_panel = args.signal == SignalKind::CrossGradientPanel;
     let transform = |field, reference| -> Result<Vec<f32>, OrchestratorError> {
         let mut values = compute_signal(
             args.signal,
@@ -339,23 +340,27 @@ fn analyze(
         scale_spatial_signal(args.signal, grid.cell_step, &mut values);
         Ok(values)
     };
-    let signal = if cross_gradient {
-        let [first, second, ..] = per_gene_fields.as_slice() else {
-            return Err(OrchestratorError::InvalidInput(
-                "cross-gradient requires at least two values in --genes",
-            ));
-        };
-        transform(first, Some(second))?
-    } else {
-        transform(&panel, None)?
+    let mut signal = match pair {
+        Some([first, second]) => {
+            transform(&per_gene_fields[first], Some(&per_gene_fields[second]))?
+        }
+        None if against_panel => vec![0.0; valid.len()],
+        None => transform(&panel, None)?,
     };
-    let signal_dense = grid.scatter_observed(&signal, &valid)?;
-
-    let mut per_gene_signal_dense = Vec::with_capacity(per_gene.len());
-    for (name, field) in args.genes.iter().zip(&per_gene_fields) {
-        let signal = transform(field, cross_gradient.then_some(&panel))?;
-        per_gene_signal_dense.push((name.clone(), grid.scatter_observed(&signal, &valid)?));
+    let mut per_gene_signal_dense = Vec::new();
+    if pair.is_none() {
+        per_gene_signal_dense.reserve(per_gene.len());
+        for (name, field) in args.genes.iter().zip(&per_gene_fields) {
+            let values = transform(field, against_panel.then_some(&panel))?;
+            if against_panel {
+                for (mean, &value) in signal.iter_mut().zip(&values) {
+                    *mean += value / per_gene_fields.len() as f32;
+                }
+            }
+            per_gene_signal_dense.push((name.clone(), grid.scatter_observed(&values, &valid)?));
+        }
     }
+    let signal_dense = grid.scatter_observed(&signal, &valid)?;
     let per_gene_ref: Vec<_> = args
         .genes
         .iter()
