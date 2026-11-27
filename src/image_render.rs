@@ -586,12 +586,16 @@ pub(crate) fn write_spatial_stats_outputs(
         height,
     )?;
 
-    eprintln!(
-        "[stats] global Moran's I = {:.4} (p = {:.4}, z = {:.3}); Geary's C = {:.4}; \
-         locally significant bins (q<0.05) = {}",
-        stats.global.global_moran_i,
+    let inference = match (
         stats.global.global_moran_p_value,
         stats.global.global_moran_z_score,
+    ) {
+        (Some(p), Some(z)) => format!("p = {p:.4}, z = {z:.3}"),
+        _ => "permutation inference unavailable".to_owned(),
+    };
+    eprintln!(
+        "[stats] global Moran's I = {:.4} ({inference}); Geary's C = {:.4}; locally significant bins (q<0.05) = {}",
+        stats.global.global_moran_i,
         stats.global.global_geary_c,
         stats.global.n_local_significant_q05,
     );

@@ -15,8 +15,8 @@ use crate::pipeline::grid::{AnalysisIndex, GridMapping, Lattice, hex_neighbors};
 #[derive(Debug, Serialize)]
 pub(crate) struct SpatialStatsGlobal {
     pub global_moran_i: f64,
-    pub global_moran_p_value: f64,
-    pub global_moran_z_score: f64,
+    pub global_moran_p_value: Option<f64>,
+    pub global_moran_z_score: Option<f64>,
     pub global_geary_c: f64,
     pub n_valid: u32,
     pub weight_sum: f64,
@@ -293,10 +293,14 @@ fn compute_spatial_stats(
         }
     }
 
+    let has_inference = args.stats_permutations > 0
+        && inf.stats.n_valid >= 3
+        && inf.stats.weight_sum > 0.0
+        && inf.stats.variance * f64::from(inf.stats.n_valid) > cfg.eps;
     let global = SpatialStatsGlobal {
         global_moran_i: inf.stats.global_moran_i,
-        global_moran_p_value: inf.global_p_value,
-        global_moran_z_score: inf.global_z_score,
+        global_moran_p_value: has_inference.then_some(inf.global_p_value),
+        global_moran_z_score: has_inference.then_some(inf.global_z_score),
         global_geary_c: inf.stats.global_geary_c,
         n_valid: inf.stats.n_valid,
         weight_sum: inf.stats.weight_sum,

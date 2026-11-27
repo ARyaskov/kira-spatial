@@ -455,5 +455,7 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     assert_eq!(stats["weight_sum"], 10.0);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 0.6).abs() < 1e-8);
     assert!((coloc["global_bivariate_moran_r"].as_f64().unwrap() + 0.6).abs() < 1e-8);
+    assert!(stats["global_moran_p_value"].is_null());
+    assert!(stats["global_moran_z_score"].is_null());
     assert!(coloc["global_p_value"].is_null());
 }
