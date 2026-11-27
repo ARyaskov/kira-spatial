@@ -745,6 +745,7 @@ fn constant_fields_keep_graph_weights_and_report_undefined_estimates() {
 
 #[test]
 fn matrix_projection_is_rejected_before_allocating_an_oversized_panel() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
     let fixture = FixtureDir::new();
     let root = &fixture.0;
     fs::create_dir(root.join("spatial")).unwrap();
@@ -804,6 +805,7 @@ fn matrix_projection_is_rejected_before_allocating_an_oversized_panel() {
 
 #[test]
 fn cropped_visium_uses_slide_topology_after_binary_roundtrip() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
     let fixture = FixtureDir::new();
     let root = &fixture.0;
     fs::create_dir(root.join("spatial")).unwrap();
@@ -866,6 +868,7 @@ fn cropped_visium_uses_slide_topology_after_binary_roundtrip() {
 
 #[test]
 fn cross_gradient_uses_the_same_explicit_pair_for_image_and_mesh() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
     let fixture = FixtureDir::new();
     let root = &fixture.0;
     fs::create_dir(root.join("spatial")).unwrap();
@@ -938,4 +941,62 @@ fn cross_gradient_uses_the_same_explicit_pair_for_image_and_mesh() {
     );
     assert!(artifact(&out, "gene.C.webp").is_file());
     assert!(!artifact(&out, "pair.webp").exists());
+}
+
+#[test]
+fn custom_hd_bin_size_drives_grid_and_survives_binary_roundtrip() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    let square = root.join("binned_outputs/square_010um");
+    fs::create_dir_all(&square).unwrap();
+    write_checkerboard_matrix(&square);
+    let h5 = square.join("filtered_feature_bc_matrix.h5");
+    fs::rename(square.join("matrix.h5"), &h5).unwrap();
+    let dataset =
+        kira_spatial_io::Dataset::open_h5(&h5, kira_spatial_io::LoadConfig::default()).unwrap();
+    assert_eq!(dataset.metadata_json()["tenx"]["bin_size_um"], 10);
+    let cache = root.join("custom.kira-spatial.bin");
+    dataset.export_kira_bin(&cache).unwrap();
+    for (name, input, explicit) in [
+        ("explicit", root.as_path(), true),
+        ("auto", root.as_path(), false),
+        ("cached", cache.as_path(), false),
+    ] {
+        let output = fixture.0.join(name);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kira-spatial"));
+        cmd.args(["run", "--input"])
+            .arg(input)
+            .arg("--out-dir")
+            .arg(&output)
+            .args([
+                "--genes",
+                "A",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--extended",
+                "--no-contours",
+            ]);
+        if explicit {
+            cmd.args(["--bin-size-um", "10"]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(output.join("run.json")).unwrap()).unwrap();
+        assert_eq!(manifest["input"]["bin_size_um"], 10);
+        assert_eq!(manifest["grid"]["cell_step"], 10.0);
+        assert_eq!(manifest["grid"]["units"], "micrometer");
+        assert_eq!(manifest["grid"]["lattice"], "square");
+        let mesh = fs::read(artifact(&output, "mesh.k3d.bin")).unwrap();
+        let x0 = f32::from_le_bytes(mesh[..4].try_into().unwrap());
+        let x1 = f32::from_le_bytes(mesh[12..16].try_into().unwrap());
+        assert_eq!(x1 - x0, 10.0);
+    }
 }

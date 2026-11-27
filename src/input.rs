@@ -104,6 +104,9 @@ fn select_directory(root: &Path, requested: Option<u32>) -> Result<PathBuf, Orch
     if !binned.is_dir() {
         return Ok(root.to_owned());
     }
+    if let Some(size) = requested {
+        validate_bin_size(size)?;
+    }
     let preference = [8, 16, 2, 32, 64];
     let sizes = requested
         .as_ref()
@@ -116,6 +119,21 @@ fn select_directory(root: &Path, requested: Option<u32>) -> Result<PathBuf, Orch
             }
         }
     }
+
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(&binned)? {
+        let path = entry?.path();
+        if path.is_dir()
+            && let Some(size) = kira_spatial_io::hd_bin_folder_um(&path)
+            && requested.is_none_or(|requested| size == requested)
+            && kira_spatial_io::hd_bin_level(size).is_some()
+        {
+            candidates.push((size, path));
+        }
+    }
+    if let Some((_, path)) = candidates.into_iter().min() {
+        return Ok(path);
+    }
     Err(OrchestratorError::InvalidInputOwned(format!(
         "no matching bin size in {}",
         binned.display(),
@@ -127,15 +145,7 @@ fn config(
     requested: Option<u32>,
     memory_budget_mb: usize,
 ) -> Result<LoadConfig, OrchestratorError> {
-    let inferred = root
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .and_then(|name| {
-            name.strip_prefix("square_")
-                .or_else(|| name.strip_prefix("bin_"))
-        })
-        .and_then(|size| size.strip_suffix("um"))
-        .and_then(|size| size.parse().ok());
+    let inferred = root.and_then(kira_spatial_io::hd_bin_folder_um);
     if let (Some(actual), Some(requested)) = (inferred, requested)
         && actual != requested
     {
@@ -143,22 +153,16 @@ fn config(
             "requested {requested} µm, but the input directory is {actual} µm"
         )));
     }
-    let bin_level = match inferred.or(requested) {
-        None => None,
-        Some(2) => Some(1),
-        Some(8) => Some(2),
-        Some(16) => Some(3),
-        Some(32) => Some(4),
-        Some(64) => Some(5),
-        Some(size) => {
-            return Err(OrchestratorError::InvalidInputOwned(format!(
-                "unsupported Visium HD bin size {size} µm",
-            )));
-        }
-    };
+    let bin_level = inferred.or(requested).map(validate_bin_size).transpose()?;
     Ok(LoadConfig {
         bin_level,
         memory_budget_mb,
         ..LoadConfig::default()
+    })
+}
+
+fn validate_bin_size(size: u32) -> Result<u8, OrchestratorError> {
+    kira_spatial_io::hd_bin_level(size).ok_or_else(|| {
+        OrchestratorError::InvalidInputOwned(format!("unsupported Visium HD bin size {size} µm"))
     })
 }

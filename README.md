@@ -28,6 +28,10 @@ remain available for readers that already opened their manifest. The
 `--input` option also accepts Space Ranger output directories and v2
 `.kira-spatial.bin` files produced by `kira-spatial-io`.
 
+Visium HD inputs support native 2 and 8 µm bins and even bin sizes from
+10 to 100 µm. Choose a resolution with --bin-size-um. The manifest records
+the source bin size and the physical step of the analysis grid.
+
 Visium HD feature slices use the tissue mask in `/masks/filtered` and total
 UMIs in `/umis/total`. For files without total UMIs, choose `--normalize log1p`
 or `--normalize none` and omit count QC. For feature-barcode matrices, count

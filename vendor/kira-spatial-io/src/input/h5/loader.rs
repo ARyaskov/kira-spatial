@@ -12,11 +12,16 @@ use crate::determinism::{
 };
 use crate::error::SpatialIoError;
 use crate::input::h5::{barcodes, discover, features, matrix};
-use crate::input::tenx::spatial;
+use crate::input::tenx::{hd_binned, spatial};
 use crate::model::metadata::DatasetMetaCore;
 
-pub fn load_10x_h5<P: AsRef<Path>>(path: P, cfg: LoadConfig) -> Result<Dataset, SpatialIoError> {
+pub fn load_10x_h5<P: AsRef<Path>>(
+    path: P,
+    mut cfg: LoadConfig,
+) -> Result<Dataset, SpatialIoError> {
     let paths = discover::discover_h5_paths(path.as_ref())?;
+    cfg.bin_level = hd_binned::resolve_folder_level(&paths.root_dir, cfg.bin_level)?;
+    let bin_size_um = cfg.bin_level.and_then(hd_binned::um_from_level_code);
     let h5 = File::open(&paths.h5_path).map_err(|e| {
         SpatialIoError::UnsupportedFormat(format!(
             "failed to open h5 file {}: {e}",
@@ -85,6 +90,8 @@ pub fn load_10x_h5<P: AsRef<Path>>(path: P, cfg: LoadConfig) -> Result<Dataset, 
         "tenx": {
             "has_spatial": true,
             "spatial_topology": topology,
+            "hd": bin_size_um.is_some(),
+            "bin_size_um": bin_size_um,
             "duplicate_policy": "sum-per-bin-gene"
         }
     }));

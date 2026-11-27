@@ -44,6 +44,10 @@ pub use api::feature_slice::{
 };
 pub use config::{CompressionPolicy, DuplicatePolicy, LoadConfig};
 pub use error::{IoPathExt, SpatialIoError};
+pub use input::tenx::hd_binned::{
+    bin_folder_um as hd_bin_folder_um, level_code_from_um as hd_bin_level,
+    um_from_level_code as hd_bin_size_um,
+};
 pub use model::coord::CoordSystem;
 pub use model::csr::{BinsCsr, Indptr};
 pub use model::features::{FeatureRow, FeatureTable};

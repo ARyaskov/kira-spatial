@@ -122,14 +122,7 @@ impl GridMapping {
             .and_then(|d| d.checked_add(1))
             .ok_or(OrchestratorError::InvalidInput("invalid grid_row range"))?;
 
-        let pitch = match domain.bin_level {
-            1 => Some(2.0),
-            2 => Some(8.0),
-            3 => Some(16.0),
-            4 => Some(32.0),
-            5 => Some(64.0),
-            _ => None,
-        };
+        let pitch = kira_spatial_io::hd_bin_size_um(domain.bin_level).map(|size| size as f32);
         let cell_step = pitch.unwrap_or(1.0);
         let dense_indices = dense_indices(rows, cols, min_row, min_col, nx_u32 as usize)?;
         Ok(Self {

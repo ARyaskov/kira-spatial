@@ -40,11 +40,18 @@ pub(crate) fn load_10x_mtx<P: AsRef<Path>>(
                 Some(selected.um),
             )
         } else {
+            let level = hd_binned::resolve_folder_level(root, cfg.bin_level)?;
+            let size = level.and_then(hd_binned::um_from_level_code);
             (
                 root.to_path_buf(),
-                cfg.bin_level,
-                "tenx-mtx".to_string(),
-                None,
+                level,
+                if size.is_some() {
+                    "visium-hd-binned"
+                } else {
+                    "tenx-mtx"
+                }
+                .to_string(),
+                size,
             )
         };
 

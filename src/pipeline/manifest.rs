@@ -25,6 +25,7 @@ pub(crate) fn describe_input(requested: &Path, input: &Input) -> Value {
                 "dataset": core.dataset_name,
                 "dataset_hash": hash,
                 "bin_level": core.bin_level,
+                "bin_size_um": kira_spatial_io::hd_bin_size_um(core.bin_level),
                 "observations": core.n_bins,
                 "features": core.n_genes,
                 "source": dataset.metadata_json().get("source"),
@@ -40,6 +41,7 @@ pub(crate) fn describe_input(requested: &Path, input: &Input) -> Value {
             json!({
                 "requested": requested.to_string_lossy(),
                 "format": "visium-hd-feature-slice",
+                "bin_size_um": 2,
                 "path": slice.path.to_string_lossy(),
                 "size_bytes": length,
                 "modified_unix_seconds": timestamp,
