@@ -87,17 +87,19 @@ pub(crate) fn build_height_spec(args: &RunArgs) -> Result<HeightMapSpec, Orchest
 }
 pub(crate) fn find_gene_id(
     features: &[kira_spatial_io::FeatureRow],
-    gene_name: &str,
+    gene: &str,
 ) -> Result<u32, OrchestratorError> {
-    features
-        .iter()
-        .find(|f| f.gene_name == gene_name)
-        .map(|f| f.gene_id)
-        .ok_or_else(|| {
-            OrchestratorError::InvalidInputOwned(format!(
-                "gene not found in feature table: {gene_name}"
-            ))
-        })
+    let index = crate::feature_key::resolve_feature(
+        gene,
+        features
+            .iter()
+            .map(|feature| crate::feature_key::FeatureKey {
+                id: &feature.feature_id,
+                name: &feature.gene_name,
+                feature_type: &feature.feature_type,
+            }),
+    )?;
+    Ok(features[index].gene_id)
 }
 
 pub(crate) fn compute_signal(

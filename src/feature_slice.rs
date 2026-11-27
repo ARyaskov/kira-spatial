@@ -5,6 +5,7 @@ use hdf5::{File, Group};
 use kira_spatial_io::{CoordSystem, LoadConfig, SpatialDomain};
 
 use crate::error::OrchestratorError;
+use crate::feature_key::{FeatureKey, resolve_feature};
 
 pub(crate) struct LoadedSlices {
     pub(crate) domain: SpatialDomain,
@@ -50,20 +51,28 @@ pub(crate) fn load_slices(
     let file = &input.file;
     let features = file.group("features")?;
     let names = read_string_dataset_any(&features.dataset("name")?)?;
-    let ids = if features.link_exists("id") {
-        let ids = read_string_dataset_any(&features.dataset("id")?)?;
-        if ids.len() != names.len() {
-            return Err(OrchestratorError::InvalidInput(
-                "feature IDs and names have different lengths",
-            ));
+    let read_optional = |column: &str| {
+        if !features.link_exists(column) {
+            return Ok(None);
         }
-        Some(ids)
-    } else {
-        None
+        let values = read_string_dataset_any(&features.dataset(column)?)?;
+        if values.len() != names.len() {
+            return Err(OrchestratorError::InvalidInputOwned(format!(
+                "feature name and {column} columns have different lengths",
+            )));
+        }
+        Ok(Some(values))
     };
+    let ids = read_optional("id")?;
+    let types = read_optional("feature_type")?;
+    let keys = names.iter().enumerate().map(|(index, name)| FeatureKey {
+        id: ids.as_ref().map_or("", |items| items[index].as_str()),
+        name,
+        feature_type: types.as_ref().map_or("", |items| items[index].as_str()),
+    });
     let selected = genes
         .iter()
-        .map(|gene| resolve_feature_index(gene, &names, ids.as_deref()))
+        .map(|query| resolve_feature(query, keys.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let slices = file.group("feature_slices")?;
     let (domain, coord_to_bin) = if file.link_exists("masks")
@@ -116,42 +125,6 @@ pub(crate) fn load_slices(
         values,
         library_sizes,
     })
-}
-
-fn resolve_feature_index(
-    query: &str,
-    names: &[String],
-    ids: Option<&[String]>,
-) -> Result<usize, OrchestratorError> {
-    let mut matches = ids
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(i, id)| (id == query).then_some(i));
-    let mut symbol_matches = names
-        .iter()
-        .enumerate()
-        .filter_map(|(i, name)| (name == query).then_some(i));
-    let (first, duplicate) = if let Some(first) = matches.next() {
-        (Some(first), matches.next().is_some())
-    } else {
-        let first = symbol_matches.next();
-        (first, symbol_matches.next().is_some())
-    };
-    if duplicate {
-        let candidates = ids.map_or_else(String::new, |ids| {
-            names
-                .iter()
-                .zip(ids)
-                .filter_map(|(name, id)| (name == query).then_some(id.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        return Err(OrchestratorError::InvalidInputOwned(format!(
-            "ambiguous feature {query:?}; use a unique feature ID ({candidates})"
-        )));
-    }
-    first.ok_or_else(|| OrchestratorError::InvalidInputOwned(format!("feature not found: {query}")))
 }
 
 type CoordinateIndex = Vec<((u32, u32), usize)>;

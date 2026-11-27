@@ -2,6 +2,7 @@
 
 mod cli;
 mod error;
+mod feature_key;
 mod feature_slice;
 mod image_render;
 mod input;
