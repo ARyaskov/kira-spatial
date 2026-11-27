@@ -21,9 +21,15 @@ pub(crate) enum Command {
 
 #[derive(Debug, Parser)]
 pub(crate) struct RunArgs {
-    /// Path to input .h5 file or directory containing feature_slice.h5 + spatial/
+    /// Space Ranger output directory, feature-barcode H5, or feature_slice.h5.
+    #[arg(long = "input", visible_alias = "h5")]
+    pub(crate) input: PathBuf,
+    /// Requested Visium HD bin size in micrometers.
     #[arg(long)]
-    pub(crate) h5: PathBuf,
+    pub(crate) bin_size_um: Option<u32>,
+    /// Select the matrix when the input is a Space Ranger directory.
+    #[arg(long, value_enum)]
+    pub(crate) matrix: Option<MatrixSelection>,
     /// Comma-separated gene symbols to aggregate, for example: EPCAM,KRT19,MSLN.
     #[arg(long, required = true, value_delimiter = ',')]
     pub(crate) genes: Vec<String>,
@@ -153,6 +159,12 @@ impl RunArgs {
             None
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum MatrixSelection {
+    Filtered,
+    Raw,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

@@ -4,6 +4,7 @@ mod cli;
 mod error;
 mod feature_slice;
 mod image_render;
+mod input;
 mod pipeline;
 
 use clap::Parser;

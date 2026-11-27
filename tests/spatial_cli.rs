@@ -305,3 +305,48 @@ fn mesh_and_contours_share_observation_mask_and_height_mapping() {
         }
     }
 }
+
+#[test]
+fn input_directory_selects_requested_hd_resolution_and_matrix() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    let hd_root = fixture.0.join("binned_outputs");
+    let square = hd_root.join("square_016um");
+    fs::create_dir_all(&square).unwrap();
+    write_checkerboard_matrix(&square);
+    fs::rename(
+        square.join("matrix.h5"),
+        square.join("raw_feature_bc_matrix.h5"),
+    )
+    .unwrap();
+    let out = fixture.0.join("raw_output");
+    let invoke = |matrix: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(&fixture.0)
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--bin-size-um",
+                "16",
+                "--matrix",
+                matrix,
+                "--genes",
+                "A",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+            ])
+            .output()
+            .unwrap()
+    };
+    let raw = invoke("raw");
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    assert!(out.join("gene.A.webp").exists());
+    assert!(!invoke("filtered").status.success());
+}

@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
 use crate::image_render::write_per_gene_signal_webps;
-use kira_spatial_io::{Dataset, LoadConfig};
+use crate::input::Input;
 use load::{compute_signal_dense_from_dataset, compute_signal_dense_from_feature_slice};
 use render::{render_outputs, resolve_contour_levels};
 
@@ -54,11 +54,9 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     create_dir_all(&args.out_dir)?;
 
     let t_load_signal = Instant::now();
-    let loaded = if let Some(input) = crate::feature_slice::detect_feature_slice(&args.h5)? {
-        compute_signal_dense_from_feature_slice(&args, &input)?
-    } else {
-        let dataset = Dataset::open_h5(&args.h5, LoadConfig::default())?;
-        compute_signal_dense_from_dataset(&args, &dataset)?
+    let loaded = match crate::input::open(&args)? {
+        Input::FeatureSlice(input) => compute_signal_dense_from_feature_slice(&args, &input)?,
+        Input::Matrix(dataset) => compute_signal_dense_from_dataset(&args, &dataset)?,
     };
     let load::LoadedSignal {
         grid,
