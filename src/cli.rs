@@ -38,6 +38,9 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     #[serde(skip)]
     pub(crate) out_dir: PathBuf,
+    /// Budget in MiB for staged input buffers and dense analysis fields.
+    #[arg(long, default_value_t = 8192)]
+    pub(crate) memory_budget_mb: usize,
     /// Derived scalar used for 3D projection.
     #[arg(long, value_enum, default_value = "grad-mag")]
     pub(crate) signal: SignalKind,

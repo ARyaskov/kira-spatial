@@ -57,12 +57,16 @@ pub(crate) fn load_slices(
     input: &FeatureSliceInput,
     genes: &[String],
     require_library_sizes: bool,
+    memory_budget_mb: usize,
 ) -> Result<LoadedSlices, OrchestratorError> {
     Ok(kira_spatial_io::load_feature_slices(
         &input.path,
         genes,
         require_library_sizes,
-        LoadConfig::default(),
+        LoadConfig {
+            memory_budget_mb,
+            ..LoadConfig::default()
+        },
     )?)
 }
 
@@ -71,7 +75,9 @@ pub(crate) fn load_slices(
     input: &FeatureSliceInput,
     genes: &[String],
     require_library_sizes: bool,
+    memory_budget_mb: usize,
 ) -> Result<LoadedSlices, OrchestratorError> {
+    let budget = memory_budget_mb.saturating_mul(1024 * 1024);
     let file = &input.file;
     let features = file.group("features")?;
     let names = read_string_dataset_any(&features.dataset("name")?)?;
@@ -99,35 +105,55 @@ pub(crate) fn load_slices(
         .map(|query| resolve_feature(query, keys.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let slices = file.group("feature_slices")?;
-    let (domain, coord_to_bin) = if file.link_exists("masks")
-        && file.group("masks")?.link_exists("filtered")
-    {
-        read_tissue_mask(&file.group("masks/filtered")?)?
-    } else {
-        // Older inputs may carry their spatial domain in a companion mapping.
-        let entry = names
-            .iter()
-            .enumerate()
-            .find(|(i, name)| {
-                slices.link_exists(&i.to_string())
-                    && names.iter().position(|n| n == *name) == Some(*i)
-            })
-            .ok_or(OrchestratorError::InvalidInput(
-                "feature slice requires /masks/filtered or a usable companion mapping",
-            ))?;
-        let loaded =
-            kira_spatial_io::load_feature_slice_gene(&input.path, entry.1, LoadConfig::default())?;
-        let domain = loaded.spatial_domain;
-        let coord_to_bin = index_domain(&domain)?;
-        (domain, coord_to_bin)
-    };
+    let (domain, coord_to_bin) =
+        if file.link_exists("masks") && file.group("masks")?.link_exists("filtered") {
+            read_tissue_mask(&file.group("masks/filtered")?, budget)?
+        } else {
+            // Older inputs may carry their spatial domain in a companion mapping.
+            let entry = names
+                .iter()
+                .enumerate()
+                .find(|(i, name)| {
+                    slices.link_exists(&i.to_string())
+                        && names.iter().position(|n| n == *name) == Some(*i)
+                })
+                .ok_or(OrchestratorError::InvalidInput(
+                    "feature slice requires /masks/filtered or a usable companion mapping",
+                ))?;
+            let legacy_entries = TripletReader::new(&slices.group(&entry.0.to_string())?)?.len;
+            let remaining = budget.saturating_sub(legacy_entries.saturating_mul(32));
+            let legacy_budget_mb = remaining / (1024 * 1024);
+            if legacy_budget_mb == 0 {
+                return Err(OrchestratorError::InvalidInput(
+                    "configured memory budget is too small for the legacy companion mapping",
+                ));
+            }
+            let loaded = kira_spatial_io::load_feature_slice_gene(
+                &input.path,
+                entry.1,
+                LoadConfig {
+                    memory_budget_mb: legacy_budget_mb,
+                    ..LoadConfig::default()
+                },
+            )?;
+            let domain = loaded.spatial_domain;
+            let coord_to_bin = index_domain(&domain)?;
+            (domain, coord_to_bin)
+        };
 
+    let chunk = chunk_rows(
+        budget,
+        retained_bytes(
+            domain.len(),
+            selected.len() + usize::from(require_library_sizes),
+        ),
+    )?;
     let values = selected
         .into_iter()
         .map(|index| {
             let key = index.to_string();
             if slices.link_exists(&key) {
-                read_projected(&slices.group(&key)?, &coord_to_bin)
+                read_projected(&slices.group(&key)?, &coord_to_bin, chunk)
             } else {
                 // Space Ranger omits slices for known features with no UMIs.
                 Ok(vec![0.0; domain.len()])
@@ -140,7 +166,7 @@ pub(crate) fn load_slices(
             "feature slice normalization or count QC requires /umis/total; use --normalize log1p without count QC when unavailable",
         )
     })?;
-        Some(read_projected(&group, &coord_to_bin)?)
+        Some(read_projected(&group, &coord_to_bin, chunk)?)
     } else {
         None
     };
@@ -155,14 +181,19 @@ pub(crate) fn load_slices(
 type CoordinateIndex = Vec<((u32, u32), usize)>;
 
 #[cfg(not(kira_spatial_local_crates))]
-fn read_tissue_mask(group: &Group) -> Result<(SpatialDomain, CoordinateIndex), OrchestratorError> {
-    let (row, col, mask) = read_triplets(group)?;
-    let mut coordinates: Vec<_> = row
-        .into_iter()
-        .zip(col)
-        .zip(mask)
-        .filter_map(|(coordinate, value)| (value != 0).then_some(coordinate))
-        .collect();
+fn read_tissue_mask(
+    group: &Group,
+    budget: usize,
+) -> Result<(SpatialDomain, CoordinateIndex), OrchestratorError> {
+    let triplets = TripletReader::new(group)?;
+    let chunk = chunk_rows(budget, retained_bytes(triplets.len, 0))?;
+    let mut coordinates = Vec::new();
+    triplets.for_each(chunk, |row, col, value| {
+        if value != 0 {
+            coordinates.push((row, col));
+        }
+        Ok(())
+    })?;
     coordinates.sort_unstable();
     coordinates.dedup();
     let n = u32::try_from(coordinates.len())
@@ -215,63 +246,118 @@ fn index_domain(domain: &SpatialDomain) -> Result<CoordinateIndex, OrchestratorE
 }
 
 #[cfg(not(kira_spatial_local_crates))]
-fn read_projected(group: &Group, index: &CoordinateIndex) -> Result<Vec<f32>, OrchestratorError> {
-    let (rows, cols, counts) = read_triplets(group)?;
+fn read_projected(
+    group: &Group,
+    index: &CoordinateIndex,
+    chunk: usize,
+) -> Result<Vec<f32>, OrchestratorError> {
+    let triplets = TripletReader::new(group)?;
     let mut out = vec![0.0_f32; index.len()];
-    for ((row, col), count) in rows.into_iter().zip(cols).zip(counts) {
+    triplets.for_each(chunk, |row, col, count| {
         if let Ok(position) = index.binary_search_by_key(&(row, col), |&(coordinate, _)| coordinate)
         {
             out[index[position].1] += count as f32;
         }
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
 #[cfg(not(kira_spatial_local_crates))]
-type Triplets = (Vec<u32>, Vec<u32>, Vec<u32>);
-
-#[cfg(not(kira_spatial_local_crates))]
-fn read_triplets(group: &Group) -> Result<Triplets, OrchestratorError> {
-    let rows = read_unsigned(&group.dataset("row")?)?;
-    let cols = read_unsigned(&group.dataset("col")?)?;
-    let data = read_unsigned(&group.dataset("data")?)?;
-    if rows.len() != cols.len() || rows.len() != data.len() {
-        return Err(OrchestratorError::InvalidInputOwned(format!(
-            "mismatched row, col and data lengths in {}",
-            group.name(),
-        )));
-    }
-    Ok((rows, cols, data))
+fn retained_bytes(observations: usize, fields: usize) -> usize {
+    // Allow room for the domain, coordinate lookup and temporary mask construction.
+    observations
+        .saturating_mul(64_usize.saturating_add(fields.saturating_mul(4)))
+        .saturating_add(fields.saturating_mul(std::mem::size_of::<Vec<f32>>()))
 }
 
 #[cfg(not(kira_spatial_local_crates))]
-fn read_unsigned(dataset: &hdf5::Dataset) -> Result<Vec<u32>, OrchestratorError> {
-    if dataset.ndim() != 1 {
+fn chunk_rows(budget: usize, retained: usize) -> Result<usize, OrchestratorError> {
+    // Three u32 slices plus conversion scratch (a source slice can be u64/i64).
+    let available = budget.saturating_sub(retained);
+    let chunk = (available / 32).min(65_536);
+    if chunk == 0 {
         return Err(OrchestratorError::InvalidInputOwned(format!(
-            "expected a one-dimensional dataset at {}",
-            dataset.name(),
+            "feature slice requires at least {} bytes; configured budget is {budget} bytes",
+            retained.saturating_add(32)
         )));
     }
+    Ok(chunk)
+}
+
+#[cfg(not(kira_spatial_local_crates))]
+struct TripletReader {
+    datasets: [hdf5::Dataset; 3],
+    len: usize,
+}
+
+#[cfg(not(kira_spatial_local_crates))]
+impl TripletReader {
+    fn new(group: &Group) -> Result<Self, OrchestratorError> {
+        let datasets = [
+            group.dataset("row")?,
+            group.dataset("col")?,
+            group.dataset("data")?,
+        ];
+        let len = datasets[0].size();
+        if datasets
+            .iter()
+            .any(|dataset| dataset.ndim() != 1 || dataset.size() != len)
+        {
+            return Err(OrchestratorError::InvalidInputOwned(format!(
+                "expected aligned one-dimensional row, col and data arrays in {}",
+                group.name(),
+            )));
+        }
+        Ok(Self { datasets, len })
+    }
+
+    fn for_each(
+        &self,
+        chunk: usize,
+        mut visit: impl FnMut(u32, u32, u32) -> Result<(), OrchestratorError>,
+    ) -> Result<(), OrchestratorError> {
+        for start in (0..self.len).step_by(chunk) {
+            let end = self.len.min(start.saturating_add(chunk));
+            let rows = read_unsigned(&self.datasets[0], start..end)?;
+            let cols = read_unsigned(&self.datasets[1], start..end)?;
+            let data = read_unsigned(&self.datasets[2], start..end)?;
+            for ((row, col), value) in rows.into_iter().zip(cols).zip(data) {
+                visit(row, col, value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(kira_spatial_local_crates))]
+fn read_unsigned(
+    dataset: &hdf5::Dataset,
+    range: std::ops::Range<usize>,
+) -> Result<Vec<u32>, OrchestratorError> {
     let invalid = || {
         OrchestratorError::InvalidInputOwned(format!(
             "expected unsigned 32-bit values at {}",
             dataset.name(),
         ))
     };
-    match dataset.dtype()?.to_descriptor()? {
+    match dataset.dtype().and_then(|dtype| dtype.to_descriptor())? {
         TypeDescriptor::Unsigned(hdf5::types::IntSize::U8) => dataset
-            .read_raw::<u64>()?
+            .read_slice_1d::<u64, _>(range)?
             .into_iter()
             .map(|v| u32::try_from(v).map_err(|_| invalid()))
             .collect(),
-        TypeDescriptor::Unsigned(_) => Ok(dataset.read_raw::<u32>()?),
+        TypeDescriptor::Unsigned(_) => Ok(dataset
+            .read_slice_1d::<u32, _>(range)?
+            .into_raw_vec_and_offset()
+            .0),
         TypeDescriptor::Integer(_) => dataset
-            .read_raw::<i64>()?
+            .read_slice_1d::<i64, _>(range)?
             .into_iter()
             .map(|v| u32::try_from(v).map_err(|_| invalid()))
             .collect(),
         TypeDescriptor::Boolean => Ok(dataset
-            .read_raw::<bool>()?
+            .read_slice_1d::<bool, _>(range)?
             .into_iter()
             .map(u32::from)
             .collect()),

@@ -205,7 +205,12 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
     input: &crate::feature_slice::FeatureSliceInput,
 ) -> Result<LoadedSignal, OrchestratorError> {
     let require_library_sizes = requires_raw_totals(args);
-    let loaded = crate::feature_slice::load_slices(input, &args.genes, require_library_sizes)?;
+    let loaded = crate::feature_slice::load_slices(
+        input,
+        &args.genes,
+        require_library_sizes,
+        args.memory_budget_mb,
+    )?;
     analyze(args, &loaded.domain, loaded.values, loaded.library_sizes)
 }
 
@@ -265,6 +270,7 @@ fn analyze(
             *valid &= count >= args.min_counts;
         }
     }
+    check_analysis_budget(args, &grid, valid.len(), per_gene.len())?;
     let core_domain = grid.to_core_domain_with_mask(&valid)?;
 
     let needs_index = args.signal != SignalKind::Raw
@@ -327,6 +333,31 @@ fn analyze(
         domains,
         coloc,
     })
+}
+
+fn check_analysis_budget(
+    args: &RunArgs,
+    grid: &GridMapping,
+    observations: usize,
+    fields: usize,
+) -> Result<(), OrchestratorError> {
+    // Count retained fields, their core copies and a one-field rendering buffer.
+    let sparse_bytes =
+        observations.saturating_mul(32_usize.saturating_add(fields.saturating_mul(8)));
+    let cells = grid.nx.saturating_mul(grid.ny);
+    let maps = 3
+        + usize::from(args.spatial_stats) * 4
+        + usize::from(args.domains)
+        + usize::from(args.colocalize.is_some()) * 2;
+    let dense_bytes = cells.saturating_mul(4_usize.saturating_mul(fields.saturating_add(maps)));
+    let estimated = sparse_bytes.saturating_add(dense_bytes);
+    let budget = args.memory_budget_mb.saturating_mul(1024 * 1024);
+    if estimated > budget {
+        return Err(OrchestratorError::InvalidInputOwned(format!(
+            "dense analysis buffers require an estimated {estimated} bytes; configured memory budget is {budget} bytes"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

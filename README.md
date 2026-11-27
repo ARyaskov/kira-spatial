@@ -35,6 +35,11 @@ QC and library-size normalization use all features of the selected type
 (for example, all Gene Expression features for an RNA panel). Analyze
 assays separately when using library-size normalization or count QC.
 
+Use --memory-budget-mb to limit staged input allocations and reject
+oversized dense analysis fields before raster allocation. Native feature
+slices read triplets in chunks sized to the remaining input budget.
+This budget covers the input builders and estimated analysis buffers.
+
 Use `--genes` with a comma-separated list to aggregate multiple genes, for example `--genes EPCAM,KRT19,MSLN`.
 
 Add `--extended` to generate K3D mesh and contour exports. Add

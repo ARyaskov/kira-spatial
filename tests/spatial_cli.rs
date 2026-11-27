@@ -274,6 +274,34 @@ fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
     let stats: Value = serde_json::from_slice(&fresh).unwrap();
     assert_eq!(stats["n_valid"], 4);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
+    {
+        let h5 = hdf5::File::open_rw(&path).unwrap();
+        h5.dataset("masks/filtered/col")
+            .unwrap()
+            .write(&[1_u32, 0, 90_000, 0])
+            .unwrap();
+    }
+    let limited_out = fixture.0.join("limited");
+    let limited = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(&path)
+        .arg("--out-dir")
+        .arg(&limited_out)
+        .args([
+            "--genes",
+            "Expressed",
+            "--signal",
+            "raw",
+            "--normalize",
+            "none",
+            "--memory-budget-mb",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!limited.status.success());
+    assert!(String::from_utf8_lossy(&limited.stderr).contains("dense analysis buffers"));
+    assert!(!limited_out.join("run.json").exists());
 }
 
 #[test]

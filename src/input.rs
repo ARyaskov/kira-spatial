@@ -28,7 +28,13 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
                     "the input binary already has a fixed bin size; use --bin-aggregate to coarsen",
                 ));
             }
-            return Ok(Input::Matrix(Box::new(Dataset::from_kira_bin(source)?)));
+            return Ok(Input::Matrix(Box::new(Dataset::from_kira_bin_with(
+                source,
+                &LoadConfig {
+                    memory_budget_mb: args.memory_budget_mb,
+                    ..LoadConfig::default()
+                },
+            )?)));
         }
         if let Some(slice) = detect_feature_slice(source)? {
             if args.bin_size_um.is_some_and(|size| size != 2) {
@@ -38,7 +44,7 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
             }
             return Ok(Input::FeatureSlice(slice));
         }
-        let cfg = config(source.parent(), args.bin_size_um)?;
+        let cfg = config(source.parent(), args.bin_size_um, args.memory_budget_mb)?;
         return Ok(Input::Matrix(Box::new(Dataset::open_h5(source, cfg)?)));
     }
     if !source.is_dir() {
@@ -49,7 +55,7 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
     }
 
     let root = select_directory(source, args.bin_size_um)?;
-    let cfg = config(Some(&root), args.bin_size_um)?;
+    let cfg = config(Some(&root), args.bin_size_um, args.memory_budget_mb)?;
     let selections = match args.matrix {
         Some(ref selected) => std::slice::from_ref(selected),
         None => &[MatrixSelection::Filtered, MatrixSelection::Raw],
@@ -116,7 +122,11 @@ fn select_directory(root: &Path, requested: Option<u32>) -> Result<PathBuf, Orch
     )))
 }
 
-fn config(root: Option<&Path>, requested: Option<u32>) -> Result<LoadConfig, OrchestratorError> {
+fn config(
+    root: Option<&Path>,
+    requested: Option<u32>,
+    memory_budget_mb: usize,
+) -> Result<LoadConfig, OrchestratorError> {
     let inferred = root
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
@@ -148,6 +158,7 @@ fn config(root: Option<&Path>, requested: Option<u32>) -> Result<LoadConfig, Orc
     };
     Ok(LoadConfig {
         bin_level,
+        memory_budget_mb,
         ..LoadConfig::default()
     })
 }
