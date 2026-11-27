@@ -411,16 +411,23 @@ fn input_directory_selects_requested_hd_resolution_and_matrix() {
         square.join("raw_feature_bc_matrix.h5"),
     )
     .unwrap();
+    let preferred = hd_root.join("square_008um");
+    fs::create_dir(&preferred).unwrap();
+    write_checkerboard_matrix(&preferred);
+    fs::rename(
+        preferred.join("matrix.h5"),
+        preferred.join("filtered_feature_bc_matrix.h5"),
+    )
+    .unwrap();
     let out = fixture.0.join("raw_output");
-    let invoke = |matrix: &str| {
-        Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+    let invoke = |matrix: &str, size: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kira-spatial"));
+        command
             .args(["run", "--input"])
             .arg(&fixture.0)
             .arg("--out-dir")
             .arg(&out)
             .args([
-                "--bin-size-um",
-                "16",
                 "--matrix",
                 matrix,
                 "--genes",
@@ -429,18 +436,28 @@ fn input_directory_selects_requested_hd_resolution_and_matrix() {
                 "raw",
                 "--normalize",
                 "none",
-            ])
-            .output()
-            .unwrap()
+            ]);
+        if let Some(size) = size {
+            command.args(["--bin-size-um", size]);
+        }
+        command.output().unwrap()
     };
-    let raw = invoke("raw");
-    assert!(
-        raw.status.success(),
-        "{}",
-        String::from_utf8_lossy(&raw.stderr)
-    );
-    assert!(artifact(&out, "gene.A.webp").exists());
-    assert!(!invoke("filtered").status.success());
+    for size in [Some("16"), None] {
+        let raw = invoke("raw", size);
+        assert!(
+            raw.status.success(),
+            "{}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        assert!(artifact(&out, "gene.A.webp").exists());
+        let run: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+        assert_eq!(run["input"]["bin_size_um"], 16);
+    }
+    assert!(!invoke("filtered", Some("16")).status.success());
+    assert!(!invoke("raw", Some("8")).status.success());
+    assert!(invoke("filtered", None).status.success());
+    let run: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+    assert_eq!(run["input"]["bin_size_um"], 8);
 }
 
 #[test]

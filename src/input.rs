@@ -54,32 +54,31 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
         )));
     }
 
-    let root = select_directory(source, args.bin_size_um)?;
-    let cfg = config(Some(&root), args.bin_size_um, args.memory_budget_mb)?;
+    let roots = candidate_directories(source, args.bin_size_um)?;
     let selections = match args.matrix {
         Some(ref selected) => std::slice::from_ref(selected),
         None => &[MatrixSelection::Filtered, MatrixSelection::Raw],
     };
-    for selection in selections {
-        let name = match selection {
-            MatrixSelection::Filtered => "filtered_feature_bc_matrix",
-            MatrixSelection::Raw => "raw_feature_bc_matrix",
-        };
-        let h5 = root.join(format!("{name}.h5"));
-        if h5.is_file() {
-            return Ok(Input::Matrix(Box::new(Dataset::open_h5(h5, cfg)?)));
-        }
-        let mex = root.join(name);
-        if mex.is_dir() {
-            let dataset_root = if *selection == MatrixSelection::Filtered {
-                &root
-            } else {
-                &mex
+    for root in &roots {
+        for selection in selections {
+            let name = match selection {
+                MatrixSelection::Filtered => "filtered_feature_bc_matrix",
+                MatrixSelection::Raw => "raw_feature_bc_matrix",
             };
-            return Ok(Input::Matrix(Box::new(Dataset::open_10x(
-                dataset_root,
-                cfg,
-            )?)));
+            let h5 = root.join(format!("{name}.h5"));
+            if h5.is_file() {
+                let cfg = config(Some(root), args.bin_size_um, args.memory_budget_mb)?;
+                return Ok(Input::Matrix(Box::new(Dataset::open_h5(h5, cfg)?)));
+            }
+            let mex = root.join(name);
+            if has_mex(&mex) {
+                let cfg = config(Some(root), args.bin_size_um, args.memory_budget_mb)?;
+                return Ok(Input::Matrix(Box::new(Dataset::open_10x(mex, cfg)?)));
+            }
+        }
+        if root != source && args.matrix.is_none() && has_mex(root) {
+            let cfg = config(Some(root), args.bin_size_um, args.memory_budget_mb)?;
+            return Ok(Input::Matrix(Box::new(Dataset::open_10x(root, cfg)?)));
         }
     }
     if args.matrix.is_none()
@@ -88,38 +87,35 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
     {
         return Ok(Input::FeatureSlice(slice));
     }
-    if args.matrix.is_none()
-        && (root.join("matrix.mtx").is_file() || root.join("matrix.mtx.gz").is_file())
+    if args.matrix.is_none() && roots.first().is_some_and(|root| root == source) && has_mex(source)
     {
-        return Ok(Input::Matrix(Box::new(Dataset::open_10x(root, cfg)?)));
+        let cfg = config(Some(source), args.bin_size_um, args.memory_budget_mb)?;
+        return Ok(Input::Matrix(Box::new(Dataset::open_10x(source, cfg)?)));
     }
     Err(OrchestratorError::InvalidInputOwned(format!(
         "no matching Space Ranger matrix or feature slice in {}",
-        root.display(),
+        source.display(),
     )))
 }
 
-fn select_directory(root: &Path, requested: Option<u32>) -> Result<PathBuf, OrchestratorError> {
-    let binned = root.join("binned_outputs");
-    if !binned.is_dir() {
-        return Ok(root.to_owned());
-    }
+fn has_mex(path: &Path) -> bool {
+    ["matrix.mtx", "barcodes.tsv", "features.tsv"]
+        .into_iter()
+        .all(|name| path.join(name).is_file() || path.join(format!("{name}.gz")).is_file())
+}
+
+fn candidate_directories(
+    root: &Path,
+    requested: Option<u32>,
+) -> Result<Vec<PathBuf>, OrchestratorError> {
     if let Some(size) = requested {
         validate_bin_size(size)?;
     }
-    let preference = [8, 16, 2, 32, 64];
-    let sizes = requested
-        .as_ref()
-        .map_or(preference.as_slice(), std::slice::from_ref);
-    for size in sizes {
-        for name in [format!("square_{size:03}um"), format!("bin_{size}um")] {
-            let path = binned.join(name);
-            if path.is_dir() {
-                return Ok(path);
-            }
-        }
+    let binned = root.join("binned_outputs");
+    if !binned.is_dir() {
+        return Ok(vec![root.to_owned()]);
     }
-
+    let preference = [8, 16, 2, 32, 64];
     let mut candidates = Vec::new();
     for entry in std::fs::read_dir(&binned)? {
         let path = entry?.path();
@@ -128,16 +124,22 @@ fn select_directory(root: &Path, requested: Option<u32>) -> Result<PathBuf, Orch
             && requested.is_none_or(|requested| size == requested)
             && kira_spatial_io::hd_bin_level(size).is_some()
         {
-            candidates.push((size, path));
+            let rank = preference
+                .iter()
+                .position(|&value| value == size)
+                .unwrap_or(preference.len());
+            let alias_rank = if path.ends_with(format!("square_{size:03}um")) {
+                0
+            } else if path.ends_with(format!("bin_{size}um")) {
+                1
+            } else {
+                2
+            };
+            candidates.push((rank, size, alias_rank, path));
         }
     }
-    if let Some((_, path)) = candidates.into_iter().min() {
-        return Ok(path);
-    }
-    Err(OrchestratorError::InvalidInputOwned(format!(
-        "no matching bin size in {}",
-        binned.display(),
-    )))
+    candidates.sort_unstable();
+    Ok(candidates.into_iter().map(|(_, _, _, path)| path).collect())
 }
 
 fn config(
