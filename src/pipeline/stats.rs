@@ -24,6 +24,8 @@ pub(crate) struct SpatialStatsGlobal {
     pub seed: u64,
     pub neighbor_mode: &'static str,
     pub n_local_significant_q05: u32,
+    pub n_local_moran_significant_q05: u32,
+    pub n_local_getis_significant_q05: u32,
 }
 
 pub(crate) struct SpatialStatsArtifacts {
@@ -60,14 +62,18 @@ pub(crate) struct ColocalizeSummary {
     pub gene_a: String,
     pub gene_b: String,
     pub global_bivariate_moran_r: f64,
-    pub global_p_value: f64,
-    pub global_z_score: f64,
+    pub global_p_value: Option<f64>,
+    pub global_z_score: Option<f64>,
     pub n_valid: u32,
     pub weight_sum: f64,
     pub permutations: u32,
     pub seed: u64,
     pub neighbor_mode: &'static str,
     pub neighbor_radius: u32,
+    pub weight_transform: &'static str,
+    pub global_null: &'static str,
+    pub local_null: &'static str,
+    pub local_adjustment: &'static str,
     pub n_local_significant_q05: u32,
     pub interpretation: String,
 }
@@ -76,7 +82,7 @@ pub(crate) struct ColocalizeArtifacts {
     pub summary: ColocalizeSummary,
     pub nx: usize,
     pub ny: usize,
-    /// Dense local bivariate-Moran z-score (sign = co-cluster vs segregate).
+    /// Dense local deviation from the conditional permutation null.
     pub local_z: Vec<f32>,
     /// Dense local BH-FDR q-value.
     pub local_q: Vec<f32>,
@@ -204,60 +210,31 @@ fn compute_colocalize(
     let local_q_sparse = res.local_q_value.values();
     let n_sig = local_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32;
 
-    // Effect-size-first interpretation. At HD scale (millions of bins) a
-    // vanishingly small R still clears p<0.05, so |R| — not the p-value — is the
-    // headline (see the "everything is significant" caveat for large N).
-    let r = res.global_r;
-    let mag = r.abs();
-    let strength = if mag < 0.05 {
-        "negligible"
-    } else if mag < 0.15 {
-        "weak"
-    } else if mag < 0.30 {
-        "moderate"
-    } else {
-        "strong"
-    };
-    let sig = res.global_p_value < 0.05;
-    let interpretation = if mag < 0.05 {
-        format!(
-            "NEGLIGIBLE spatial association (R={r:.4}, |R|<0.05): '{gene_a}' and '{gene_b}' are \
-             effectively spatially independent at this bin resolution. With {} valid bins even \
-             trivial effects reach p<0.05 (p={:.3}) — judge by effect size, not the p-value.",
-            res.n_valid, res.global_p_value
-        )
-    } else if sig {
-        let dir = if r > 0.0 {
-            "CO-CLUSTERED (spatially associated)"
-        } else {
-            "SEGREGATED / mutually excluded"
-        };
-        format!(
-            "{strength} and significant: '{gene_a}' and '{gene_b}' are spatially {dir} \
-             (R={r:.4}, p={:.3}, locally significant bins={n_sig}).",
-            res.global_p_value
-        )
-    } else {
-        format!(
-            "no significant spatial association between '{gene_a}' and '{gene_b}' \
-             (R={r:.4}, p={:.3}).",
-            res.global_p_value
-        )
-    };
+    let has_inference = args.stats_permutations > 0 && res.weight_sum > 0.0;
+    let interpretation =
+        format!("Bivariate Moran compares {gene_a} at each bin with {gene_b} in neighboring bins.");
 
     Ok(ColocalizeArtifacts {
         summary: ColocalizeSummary {
             gene_a,
             gene_b,
             global_bivariate_moran_r: res.global_r,
-            global_p_value: res.global_p_value,
-            global_z_score: res.global_z_score,
+            global_p_value: has_inference.then_some(res.global_p_value),
+            global_z_score: has_inference.then_some(res.global_z_score),
             n_valid: res.n_valid,
             weight_sum: res.weight_sum,
             permutations: args.stats_permutations,
             seed: args.stats_seed,
-            neighbor_mode: "rook",
-            neighbor_radius: args.neighbor_radius.max(1),
+            neighbor_mode: if cfg.neighbor_radius > 1 {
+                "euclidean_disk"
+            } else {
+                "rook"
+            },
+            neighbor_radius: cfg.neighbor_radius,
+            weight_transform: "binary",
+            global_null: "permute_y_across_valid_bins",
+            local_null: "conditional_sample_y_excluding_center",
+            local_adjustment: "benjamini_hochberg_over_tested_bins",
             n_local_significant_q05: n_sig,
             interpretation,
         },
@@ -308,6 +285,8 @@ fn compute_spatial_stats(
         seed: args.stats_seed,
         neighbor_mode: "rook",
         n_local_significant_q05: n_sig,
+        n_local_moran_significant_q05: moran_q.iter().filter(|&&q| q < 0.05).count() as u32,
+        n_local_getis_significant_q05: getis_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32,
     };
 
     Ok(SpatialStatsArtifacts {

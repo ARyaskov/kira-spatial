@@ -101,6 +101,10 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
             "--normalize",
             "none",
             "--spatial-stats",
+            "--colocalize",
+            "A,B",
+            "--neighbor-radius",
+            "2",
             "--stats-permutations",
             "19",
         ])
@@ -116,6 +120,12 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
     assert_eq!(stats["n_valid"], 4);
     assert_eq!(stats["weight_sum"], 8.0);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
+    let coloc: Value =
+        serde_json::from_slice(&fs::read(out_dir.join("colocalize.json")).unwrap()).unwrap();
+    assert_eq!(coloc["neighbor_mode"], "euclidean_disk");
+    assert_eq!(coloc["weight_sum"], 12.0);
+    assert_eq!(coloc["weight_transform"], "binary");
+    assert!((coloc["global_bivariate_moran_r"].as_f64().unwrap() + 1.0 / 3.0).abs() < 1e-8);
     for name in ["gene.A.webp", "gene.B.webp"] {
         let map = image::open(out_dir.join(name)).unwrap();
         assert_eq!((map.width(), map.height()), (2, 2));

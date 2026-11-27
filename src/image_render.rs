@@ -624,7 +624,7 @@ pub(crate) fn write_colocalize_outputs(
         height,
     )?;
 
-    // Significant local association (BH-q<0.05): red = co-cluster, blue = exclude.
+    // Significant local deviation from the permutation null (BH-q < 0.05).
     let sig = render_significant(&coloc.local_z, &coloc.local_q, coloc.nx, coloc.ny, 0.05);
     save_lossless_webp(
         &args.out_dir.join("colocalize.significant.webp"),
@@ -633,16 +633,16 @@ pub(crate) fn write_colocalize_outputs(
         height,
     )?;
 
+    let inference = match (coloc.summary.global_p_value, coloc.summary.global_z_score) {
+        (Some(p), Some(z)) => format!("p = {p:.4}, z = {z:.3}"),
+        _ => "permutation inference unavailable".to_owned(),
+    };
     eprintln!(
-        "[colocalize] {} vs {}: bivariate Moran's R = {:.4} (p = {:.4}, z = {:.3}); \
-         locally significant bins (q<0.05) = {} — {}",
+        "[colocalize] {} vs {}: bivariate Moran = {:.4} ({inference}), local BH-q<0.05 bins = {}",
         coloc.summary.gene_a,
         coloc.summary.gene_b,
         coloc.summary.global_bivariate_moran_r,
-        coloc.summary.global_p_value,
-        coloc.summary.global_z_score,
         coloc.summary.n_local_significant_q05,
-        coloc.summary.interpretation,
     );
     Ok(())
 }
