@@ -217,11 +217,6 @@ fn analyze(
 ) -> Result<LoadedSignal, OrchestratorError> {
     let mut grid = GridMapping::from_io_domain(io_domain)?;
     grid.select_lattice(io_domain, args.topology)?;
-    if grid.lattice == Lattice::VisiumHex && args.extended {
-        return Err(OrchestratorError::InvalidInput(
-            "extended heightmaps require a square lattice; Visium hex supports 2D output",
-        ));
-    }
     if grid.lattice == Lattice::VisiumHex && args.bin_aggregate > 1 {
         return Err(OrchestratorError::InvalidInput(
             "square bin aggregation requires square coordinates",

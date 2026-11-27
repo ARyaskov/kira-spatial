@@ -1,11 +1,13 @@
+mod hex;
+
 use std::time::Instant;
 
 use kira_spatial_3d::{
-    BufferOptions, ContourMetaInput, ExportBundleOptions, FloatFmt, HeightmapOptions, Mesh,
-    Quantize, ScalarField, Spatial3dMetadata, SpatialDomain, StitchOptions, TsvOptions,
-    build_heightmap_mesh_mapped, build_heightmap_mesh_to_k3d, build_heights, compute_ridge_metrics,
-    extract_contours, fmt_f32, save_metadata_json, save_polylines_json, save_polylines_tsv,
-    save_ridge_metrics_json, save_ridge_metrics_tsv, stitch_contours,
+    BufferOptions, ContourMetaInput, ContourSet, ExportBundleOptions, FloatFmt, HeightMapSpec,
+    HeightmapOptions, Mesh, Quantize, ScalarField, Spatial3dMetadata, SpatialDomain, StitchOptions,
+    TsvOptions, build_heightmap_mesh_mapped, build_heightmap_mesh_to_k3d, build_heights,
+    compute_ridge_metrics, extract_contours, fmt_f32, save_metadata_json, save_polylines_json,
+    save_polylines_tsv, save_ridge_metrics_json, save_ridge_metrics_tsv, stitch_contours,
 };
 
 use crate::cli::RunArgs;
@@ -23,6 +25,17 @@ pub(crate) fn render_outputs(
     contour_levels: &[f32],
 ) -> Result<Vec<String>, OrchestratorError> {
     let t_total = Instant::now();
+    let height_spec = build_height_spec(args)?;
+    if let Some(locations) = &grid.hex_locations {
+        return hex::render(
+            args,
+            grid.nx,
+            locations,
+            signal_dense,
+            contour_levels,
+            height_spec,
+        );
+    }
     let mesh_domain = SpatialDomain::new(
         grid.nx,
         grid.ny,
@@ -31,8 +44,6 @@ pub(crate) fn render_outputs(
         grid.cell_step,
         grid.cell_step,
     )?;
-
-    let height_spec = build_height_spec(args)?;
 
     let dense_field = ScalarField::new(mesh_domain, signal_dense)?;
     let t_mesh = Instant::now();
@@ -68,81 +79,18 @@ pub(crate) fn render_outputs(
         log_timing("mesh_build", t_mesh);
 
         let t_export = Instant::now();
-        kira_spatial_3d::export_bundle(
-            &args.out_dir,
-            Some(&mesh),
-            None,
-            None,
-            None,
-            ExportBundleOptions {
-                float: FloatFmt {
-                    decimals: args.float_decimals,
-                },
-                write_obj: args.write_obj_ply,
-                write_ply: args.write_obj_ply,
-                obj_normals: true,
-                ply_normals: true,
-                write_k3d: true,
-            },
-        )?;
+        export_mesh(args, &mesh)?;
         log_timing("mesh_export_bundle", t_export);
     }
 
-    let mut files = vec!["mesh.k3d.bin".to_owned(), "mesh.k3d.json".to_owned()];
-    if args.write_obj_ply {
-        files.extend(["surface.obj".to_owned(), "surface.ply".to_owned()]);
-    }
+    let mut files = mesh_files(args);
     let contour_enabled = !args.no_contours && !contour_levels.is_empty();
     if contour_enabled {
         let t_contours = Instant::now();
         let normed = normalize_for_contours(signal_dense, height_spec);
         let normed_field = ScalarField::new(mesh_domain, &normed)?;
         let multi = extract_contours(&normed_field, contour_levels)?;
-        let float_fmt = FloatFmt {
-            decimals: args.float_decimals,
-        };
-
-        for (ordinal, set) in multi.contours.into_iter().enumerate() {
-            let mut poly = stitch_contours(
-                &set,
-                StitchOptions {
-                    quantize: Quantize {
-                        grid: args.quantize_grid,
-                    },
-                },
-            )?;
-            let metrics = compute_ridge_metrics(&poly);
-            let surface_z = height_spec.z_offset + height_spec.z_scale * set.level;
-            for line in &mut poly.polylines {
-                line.level = surface_z;
-            }
-
-            let label = fmt_f32(set.level, float_fmt);
-            let level_tag = format!("{ordinal:04}-{label}");
-            let poly_json = format!("polylines.level_{level_tag}.json");
-            let poly_tsv = format!("polylines.level_{level_tag}.tsv");
-            let metrics_json = format!("contour_metrics.level_{level_tag}.json");
-            let metrics_tsv = format!("contour_metrics.level_{level_tag}.tsv");
-
-            save_polylines_json(&poly, args.out_dir.join(&poly_json))?;
-            save_polylines_tsv(
-                &poly,
-                args.out_dir.join(&poly_tsv),
-                TsvOptions { float: float_fmt },
-            )?;
-            save_ridge_metrics_json(&metrics, args.out_dir.join(&metrics_json))?;
-            save_ridge_metrics_tsv(
-                &metrics,
-                args.out_dir.join(&metrics_tsv),
-                TsvOptions { float: float_fmt },
-            )?;
-
-            files.push(poly_json);
-            files.push(poly_tsv);
-            files.push(metrics_json);
-            files.push(metrics_tsv);
-        }
-
+        files.extend(export_contours(args, multi.contours, height_spec)?);
         log_timing("contour_pipeline", t_contours);
     }
 
@@ -157,6 +105,89 @@ pub(crate) fn render_outputs(
 
     files.push("metadata.json".to_owned());
     log_timing("render_outputs_total", t_total);
+    Ok(files)
+}
+
+fn export_mesh(args: &RunArgs, mesh: &Mesh) -> Result<(), OrchestratorError> {
+    kira_spatial_3d::export_bundle(
+        &args.out_dir,
+        Some(mesh),
+        None,
+        None,
+        None,
+        ExportBundleOptions {
+            float: FloatFmt {
+                decimals: args.float_decimals,
+            },
+            write_obj: args.write_obj_ply,
+            write_ply: args.write_obj_ply,
+            obj_normals: true,
+            ply_normals: true,
+            write_k3d: true,
+        },
+    )?;
+    Ok(())
+}
+
+fn mesh_files(args: &RunArgs) -> Vec<String> {
+    let mut files = vec!["mesh.k3d.bin".to_owned(), "mesh.k3d.json".to_owned()];
+    if args.write_obj_ply {
+        files.extend(["surface.obj".to_owned(), "surface.ply".to_owned()]);
+    }
+    files
+}
+
+fn export_contours(
+    args: &RunArgs,
+    sets: impl IntoIterator<Item = ContourSet>,
+    height_spec: HeightMapSpec,
+) -> Result<Vec<String>, OrchestratorError> {
+    let mut files = Vec::new();
+    let float_fmt = FloatFmt {
+        decimals: args.float_decimals,
+    };
+
+    for (ordinal, set) in sets.into_iter().enumerate() {
+        let mut poly = stitch_contours(
+            &set,
+            StitchOptions {
+                quantize: Quantize {
+                    grid: args.quantize_grid,
+                },
+            },
+        )?;
+        let metrics = compute_ridge_metrics(&poly);
+        let surface_z = height_spec.z_offset + height_spec.z_scale * set.level;
+        for line in &mut poly.polylines {
+            line.level = surface_z;
+        }
+
+        let label = fmt_f32(set.level, float_fmt);
+        let level_tag = format!("{ordinal:04}-{label}");
+        let poly_json = format!("polylines.level_{level_tag}.json");
+        let poly_tsv = format!("polylines.level_{level_tag}.tsv");
+        let metrics_json = format!("contour_metrics.level_{level_tag}.json");
+        let metrics_tsv = format!("contour_metrics.level_{level_tag}.tsv");
+
+        save_polylines_json(&poly, args.out_dir.join(&poly_json))?;
+        save_polylines_tsv(
+            &poly,
+            args.out_dir.join(&poly_tsv),
+            TsvOptions { float: float_fmt },
+        )?;
+        save_ridge_metrics_json(&metrics, args.out_dir.join(&metrics_json))?;
+        save_ridge_metrics_tsv(
+            &metrics,
+            args.out_dir.join(&metrics_tsv),
+            TsvOptions { float: float_fmt },
+        )?;
+
+        files.push(poly_json);
+        files.push(poly_tsv);
+        files.push(metrics_json);
+        files.push(metrics_tsv);
+    }
+
     Ok(files)
 }
 

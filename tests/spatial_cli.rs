@@ -471,6 +471,13 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
                 "A,B",
                 "--stats-permutations",
                 permutations,
+                "--extended",
+                "--height-mode",
+                "signed",
+                "--normalization",
+                "minmax",
+                "--contour-levels",
+                "0.5",
                 "--stats-scope",
                 scope,
             ])
@@ -498,6 +505,28 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     assert!(!out.join("colocalize.local_z.webp").exists());
     assert!(!out.join("spatial.local_moran_clusters.webp").exists());
     assert!(out.join("spatial.getis_hotspots.webp").exists());
+
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(out.join("metadata.json")).unwrap()).unwrap();
+    assert_eq!(metadata["vertex_count"], 4);
+    assert_eq!(metadata["triangle_count"], 2);
+    assert_eq!(metadata["xy_units"], "full-resolution-pixel");
+    let polylines: Value =
+        serde_json::from_slice(&fs::read(out.join("polylines.level_0000-0.500000.json")).unwrap())
+            .unwrap();
+    let points: Vec<_> = polylines["polylines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|line| line["points"].as_array().unwrap())
+        .collect();
+    assert!(!points.is_empty());
+    assert!(points.iter().all(|point| point[2] == 10.0));
+    assert!(
+        points
+            .iter()
+            .all(|point| point[0].as_f64().unwrap() >= 10.0)
+    );
 
     for (scope, has_global) in [("global", true), ("local", false)] {
         let out = run(scope, "19");

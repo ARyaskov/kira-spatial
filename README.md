@@ -33,7 +33,10 @@ assays separately when using library-size normalization or count QC.
 
 Use `--genes` with a comma-separated list to aggregate multiple genes, for example `--genes EPCAM,KRT19,MSLN`.
 
-Add `--extended` to also generate mesh, contour, OBJ/PLY, and JSON exports:
+Add `--extended` to generate K3D mesh and contour exports. Add
+`--write-obj-ply` for OBJ and PLY. Classic Visium uses triangles between
+neighboring spots at their original pixel coordinates, and the same
+triangles determine the contours.
 
 ```bash
 cargo run --release -- run \

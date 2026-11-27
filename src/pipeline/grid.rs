@@ -72,6 +72,12 @@ pub(crate) struct GridMapping {
     pub(crate) cell_step: f32,
     pub(crate) physical_scale: bool,
     pub(crate) lattice: Lattice,
+    pub(crate) hex_locations: Option<HexLocations>,
+}
+
+pub(crate) struct HexLocations {
+    pub(crate) coordinates: Vec<(usize, [f32; 2])>,
+    pub(crate) units: &'static str,
 }
 
 impl GridMapping {
@@ -139,6 +145,7 @@ impl GridMapping {
             cell_step,
             physical_scale: pitch.is_some(),
             lattice: Lattice::Square,
+            hex_locations: None,
         })
     }
     pub(crate) fn select_lattice(
@@ -169,6 +176,31 @@ impl GridMapping {
             }
             TopologyArg::Auto => Lattice::Square,
         };
+        self.hex_locations = (self.lattice == Lattice::VisiumHex).then(|| {
+            let (units, actual) = match domain.coord_system {
+                kira_spatial_io::CoordSystem::Pixel => ("full-resolution-pixel", true),
+                kira_spatial_io::CoordSystem::Micron => ("micrometer", true),
+                _ => ("spot-spacing", false),
+            };
+            let coordinates = self
+                .dense_indices
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, index)| {
+                    let xy = if actual {
+                        [domain.x[i], domain.y[i]]
+                    } else {
+                        [
+                            self.cols[i] as f32 * 0.5,
+                            self.rows[i] as f32 * 3.0_f32.sqrt() * 0.5,
+                        ]
+                    };
+                    (index, xy)
+                })
+                .collect();
+            HexLocations { coordinates, units }
+        });
         Ok(())
     }
 
@@ -274,6 +306,7 @@ impl GridMapping {
             cell_step,
             physical_scale: self.physical_scale,
             lattice: self.lattice,
+            hex_locations: None,
         };
         Ok((coarse, assign, n_coarse))
     }
