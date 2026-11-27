@@ -1,0 +1,18 @@
+{
+  "kira-spatial-io": {
+    "revision": "fdd22c5001191b4eef72eb8f85a9c26cdd7b406e",
+    "sha256": "6a42a667d971edeafec2729eb205dd05f03e1759ced5c5ef3d801f07540def64"
+  },
+  "kira-spatial-core": {
+    "revision": "62003ffa943d87c800c4839642ffbe5f76e7c455",
+    "sha256": "a5a545d2716e809eee0878e47f29503fb837834157e71adca40309b3ae4cb416"
+  },
+  "kira-spatial-field": {
+    "revision": "6805ae54c1fbd7b13f92f5f470ba45722015534a",
+    "sha256": "26a7bf7bca5a9d401dd34e2b9692d63a39bb9d2b7c64c9d6d52245f1ef866425"
+  },
+  "kira-spatial-3d": {
+    "revision": "951b9fcbba61195ba87e3a1322275636422356f0",
+    "sha256": "e4bf2f124aae77f2974523571cb82eaf48b5b077a8de994470afccd63ab498bd"
+  }
+}

@@ -1,0 +1,2 @@
+# Preserve the byte representation used by the upstream snapshot checks.
+vendor/** text=auto eol=lf

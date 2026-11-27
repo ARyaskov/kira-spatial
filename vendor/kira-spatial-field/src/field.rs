@@ -484,10 +484,7 @@ impl Field {
 
 impl PartialEq for Field {
     fn eq(&self, other: &Self) -> bool {
-        match (
-            self.metadata.creation_hash(),
-            other.metadata.creation_hash(),
-        ) {
+        match (self.metadata.creation_hash(), other.metadata.creation_hash()) {
             (Some(a), Some(b)) => a == b,
             _ => self.domain_id == other.domain_id && self.values.as_ref() == other.values.as_ref(),
         }

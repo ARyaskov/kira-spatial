@@ -155,16 +155,9 @@ mod module_score_tests {
         // Monotonic increasing, mean ~0.
         assert!(s[0] < s[1] && s[1] < s[2] && s[2] < s[3]);
         let mean: f32 = s.iter().sum::<f32>() / 4.0;
-        assert!(
-            mean.abs() < 1e-5,
-            "module score should be ~mean-zero: {mean}"
-        );
+        assert!(mean.abs() < 1e-5, "module score should be ~mean-zero: {mean}");
         // A high-scale raw sum would be dominated by gene A; here both contribute equally.
-        assert!(
-            (s[3] - 1.3416).abs() < 1e-2,
-            "z of last elem ~1.34: {}",
-            s[3]
-        );
+        assert!((s[3] - 1.3416).abs() < 1e-2, "z of last elem ~1.34: {}", s[3]);
     }
 
     #[test]

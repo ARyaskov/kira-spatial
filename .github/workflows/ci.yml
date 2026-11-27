@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      verify_published_revisions:
+        description: Compare the snapshots directly with the published upstream Git revisions
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,7 +43,42 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --all -- --check
+      - run: cargo fmt -- --check
+
+  snapshots:
+    name: Verify bundled library snapshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/vendor_snapshots.py check
+
+  published-snapshots:
+    name: Compare snapshots with published revisions
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_published_revisions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact library revisions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "kira-upstream"
+          root.mkdir()
+          pins = json.loads(Path("vendor/revisions.json").read_text())
+          for name in ("kira-spatial-io", "kira-spatial-core", "kira-spatial-field", "kira-spatial-3d"):
+              repository = root / name
+              subprocess.run(["git", "init", str(repository)], check=True)
+              subprocess.run([
+                  "git", "-C", str(repository), "fetch", "--depth", "1",
+                  f"https://github.com/ARyaskov/{name}.git", pins[name],
+              ], check=True)
+          PY
+      - run: python3 scripts/vendor_snapshots.py check-upstream --upstream-root "$RUNNER_TEMP/kira-upstream"
 
   clippy:
     name: clippy

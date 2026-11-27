@@ -283,14 +283,8 @@ impl Field {
         }
 
         let owned_genes: Vec<String> = gene_ids.iter().map(|s| s.as_ref().to_string()).collect();
-        let values = panel_reduce_core(
-            csr,
-            &gene_columns,
-            &reduction,
-            weights,
-            trim_fraction,
-            domain,
-        )?;
+        let values =
+            panel_reduce_core(csr, &gene_columns, &reduction, weights, trim_fraction, domain)?;
 
         let metadata = match reduction {
             ReductionMethod::Weighted => FieldMetadata::new(
@@ -388,14 +382,8 @@ impl Field {
             .iter()
             .map(|s| s.as_ref().to_string())
             .collect();
-        let values = panel_reduce_core(
-            csr,
-            gene_columns,
-            &reduction,
-            weights,
-            trim_fraction,
-            domain,
-        )?;
+        let values =
+            panel_reduce_core(csr, gene_columns, &reduction, weights, trim_fraction, domain)?;
 
         let metadata = match reduction {
             ReductionMethod::Weighted => FieldMetadata::new(
