@@ -588,19 +588,27 @@ pub(crate) fn write_spatial_stats_outputs(
             height,
         )?;
 
-        // Significant local Moran clusters (BH-q < 0.05).
-        let moran_sig = render_significant(&local.z, &local.q, stats.nx, stats.ny, 0.05);
+        files.push("spatial.local_moran_z.webp");
+    }
+    if let Some(classes) = &stats.moran_clusters {
+        let palette = [
+            [41, 41, 46],
+            [230, 41, 31],
+            [31, 107, 237],
+            [247, 157, 43],
+            [125, 73, 181],
+        ];
+        let rgb: Vec<_> = classes
+            .iter()
+            .flat_map(|&class| palette[class as usize])
+            .collect();
         save_lossless_webp(
             &args.out_dir.join("spatial.local_moran_clusters.webp"),
-            &moran_sig,
+            &rgb,
             width,
             height,
         )?;
-
-        files.extend([
-            "spatial.local_moran_z.webp",
-            "spatial.local_moran_clusters.webp",
-        ]);
+        files.push("spatial.local_moran_clusters.webp");
     }
 
     let inference = match (

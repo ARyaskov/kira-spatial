@@ -392,7 +392,7 @@ fn check_analysis_budget(
         observations.saturating_mul(32_usize.saturating_add(fields.saturating_mul(8)));
     let cells = grid.nx.saturating_mul(grid.ny);
     let maps = 3
-        + usize::from(args.spatial_stats) * 4
+        + usize::from(args.spatial_stats) * 5
         + usize::from(args.domains)
         + usize::from(args.colocalize.is_some()) * 2;
     let dense_bytes = cells.saturating_mul(4_usize.saturating_mul(fields.saturating_add(maps)));

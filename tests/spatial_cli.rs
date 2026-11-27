@@ -1000,3 +1000,92 @@ fn custom_hd_bin_size_drives_grid_and_survives_binary_roundtrip() {
         assert_eq!(x1 - x0, 10.0);
     }
 }
+
+#[test]
+fn moran_cluster_image_distinguishes_all_four_quadrants() {
+    use std::fmt::Write;
+
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    let side = 20;
+    let patches = [
+        (3_i32, 3_i32, 20, 20, [230, 41, 31]),
+        (3, 15, 0, 0, [31, 107, 237]),
+        (15, 3, 0, 20, [247, 157, 43]),
+        (15, 15, 20, 0, [125, 73, 181]),
+    ];
+    fs::create_dir(root.join("spatial")).unwrap();
+    fs::write(root.join("features.tsv"), "id_a\tA\tGene Expression\n").unwrap();
+    let mut barcodes = String::new();
+    let mut positions = String::from(
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n",
+    );
+    let mut entries = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            let barcode = 1 + y * side + x;
+            writeln!(barcodes, "b{barcode}").unwrap();
+            writeln!(positions, "b{barcode},1,{y},{x},{y},{x}").unwrap();
+            let count = patches
+                .iter()
+                .find(|&&(cx, cy, _, _, _)| (x - cx).abs() <= 1 && (y - cy).abs() <= 1)
+                .map_or(
+                    10,
+                    |&(cx, cy, ring, center, _)| {
+                        if (x, y) == (cx, cy) { center } else { ring }
+                    },
+                );
+            if count > 0 {
+                entries.push(format!("1 {barcode} {count}\n"));
+            }
+        }
+    }
+    fs::write(root.join("barcodes.tsv"), barcodes).unwrap();
+    fs::write(root.join("spatial/tissue_positions.csv"), positions).unwrap();
+    fs::write(
+        root.join("matrix.mtx"),
+        format!(
+            "%%MatrixMarket matrix coordinate integer general\n1 {} {}\n{}",
+            side * side,
+            entries.len(),
+            entries.concat(),
+        ),
+    )
+    .unwrap();
+
+    let out = root.join("out");
+    let result = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(root)
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            "A",
+            "--normalize",
+            "none",
+            "--signal",
+            "raw",
+            "--spatial-stats",
+            "--stats-scope",
+            "local",
+            "--stats-permutations",
+            "9999",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let map = image::open(artifact(&out, "spatial.local_moran_clusters.webp"))
+        .unwrap()
+        .to_rgb8();
+    for (cx, cy, _, _, rgb) in patches {
+        assert_eq!(map.get_pixel(cx as u32, cy as u32).0, rgb);
+    }
+    assert_eq!(map.get_pixel(10, 10).0, [41, 41, 46]);
+    assert!(artifact(&out, "spatial.local_moran_z.webp").is_file());
+}

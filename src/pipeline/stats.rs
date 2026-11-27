@@ -35,6 +35,7 @@ pub(crate) struct SpatialStatsArtifacts {
     pub nx: usize,
     pub ny: usize,
     pub local_moran: Option<LocalInferenceMaps>,
+    pub moran_clusters: Option<Vec<f32>>,
     pub getis_z: Vec<f32>,
     pub getis_q: Vec<f32>,
 }
@@ -336,6 +337,13 @@ fn compute_spatial_stats(
         inf.local_z_score.values(),
         moran_q,
     )?;
+    let moran_clusters = local_moran
+        .as_ref()
+        .map(|_| {
+            let classes = moran_quadrants(core_gene, index, grid.lattice, inf.stats.mean, moran_q)?;
+            grid.scatter_to_dense(&classes)
+        })
+        .transpose()?;
     let global = SpatialStatsGlobal {
         global_moran_i: undefined_reason
             .is_none()
@@ -366,9 +374,53 @@ fn compute_spatial_stats(
         nx: grid.nx,
         ny: grid.ny,
         local_moran,
+        moran_clusters,
         getis_z: grid.scatter_to_dense(getis.z_score.values())?,
         getis_q: grid.scatter_to_dense(getis_q_sparse)?,
     })
+}
+
+fn moran_quadrants(
+    field: &kcore::Field<'_>,
+    index: &kcore::GridIndex,
+    lattice: Lattice,
+    mean: f64,
+    q: &[f32],
+) -> Result<Vec<f32>, OrchestratorError> {
+    let values = field.values();
+    let centered = |bin: u32| f64::from(values[bin as usize]) - mean;
+    let mut classes = vec![0.0; values.len()];
+    for (bin, class) in classes.iter_mut().enumerate() {
+        if !index.bin_is_valid(bin as u32) || q[bin] >= 0.05 {
+            continue;
+        }
+        let bin = bin as u32;
+        let lag: f64 = match lattice {
+            Lattice::VisiumHex => hex_neighbors(index, bin)?
+                .into_iter()
+                .filter_map(|(neighbor, _, _)| neighbor)
+                .map(centered)
+                .sum(),
+            Lattice::Square => {
+                let (x, y) = index.grid_coord_of_bin(bin)?;
+                [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .into_iter()
+                    .filter_map(|(dx, dy)| {
+                        index.bin_at(x.checked_add_signed(dx)?, y.checked_add_signed(dy)?)
+                    })
+                    .map(centered)
+                    .sum()
+            }
+        };
+        *class = match (centered(bin), lag) {
+            (center, lag) if center > 0.0 && lag > 0.0 => 1.0, // HH
+            (center, lag) if center < 0.0 && lag < 0.0 => 2.0, // LL
+            (center, lag) if center > 0.0 && lag < 0.0 => 3.0, // HL
+            (center, lag) if center < 0.0 && lag > 0.0 => 4.0, // LH
+            _ => 0.0,
+        };
+    }
+    Ok(classes)
 }
 
 // Older core results omit adjacency weights when the estimate is undefined.

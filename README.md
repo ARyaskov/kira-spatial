@@ -69,6 +69,10 @@ records their Git revisions in the same run manifest.
 
 Use `--stats-scope global` for global permutation tests only, `local` for
 local tests only, or `observed` to skip permutations. Available inference images are listed in `run.json`. Getis–Ord uses its analytical test.
+The local Moran cluster map shows significant bins (BH q < 0.05) as
+high–high (red), low–low (blue), high–low (orange), or low–high (purple).
+The first term refers to the centered value at the bin and the second to
+its centered spatial lag. The permutation z-score has a separate image.
 
 The run manifest records analysis_input_digest, a BLAKE3 digest of the
 coordinates, observation mask, selected values and any library totals
