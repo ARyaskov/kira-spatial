@@ -742,3 +742,62 @@ fn constant_fields_keep_graph_weights_and_report_undefined_estimates() {
         assert_eq!(coloc["weight_sum"], f64::from(weights[1]));
     }
 }
+
+#[test]
+fn matrix_projection_is_rejected_before_allocating_an_oversized_panel() {
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    fs::create_dir(root.join("spatial")).unwrap();
+    fs::write(root.join("features.tsv"), "id_a\tA\tGene Expression\n").unwrap();
+    let count = 512;
+    let mut barcodes = String::new();
+    let mut positions = String::from(
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n",
+    );
+    for bin in 0..count {
+        use std::fmt::Write;
+        writeln!(barcodes, "bin{bin}").unwrap();
+        writeln!(
+            positions,
+            "bin{bin},1,{},{},{},{}",
+            bin / 32,
+            bin % 32,
+            bin / 32,
+            bin % 32
+        )
+        .unwrap();
+    }
+    fs::write(root.join("barcodes.tsv"), barcodes).unwrap();
+    fs::write(root.join("spatial/tissue_positions.csv"), positions).unwrap();
+    fs::write(
+        root.join("matrix.mtx"),
+        format!("%%MatrixMarket matrix coordinate integer general\n1 {count} 1\n1 1 1\n"),
+    )
+    .unwrap();
+    let out = root.join("limited");
+    let repeated = vec!["A"; 600].join(",");
+    let result = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(root)
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            &repeated,
+            "--normalize",
+            "none",
+            "--signal",
+            "raw",
+            "--memory-budget-mb",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("matrix projection and resident CSR"),
+        "{stderr}"
+    );
+    assert!(!out.join("run.json").exists());
+}

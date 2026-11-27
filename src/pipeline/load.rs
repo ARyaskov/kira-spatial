@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use kira_spatial_core as kcore;
-use kira_spatial_io::{BinsCsr, Dataset, FeatureRow};
+use kira_spatial_io::{BinsCsr, Dataset, FeatureRow, Indptr};
 
 use crate::cli::{BinAggregation, NormalizeMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
@@ -102,6 +102,21 @@ pub(crate) fn compute_signal_dense_from_dataset(
     } else {
         None
     };
+    let csr_bytes = resident_csr_bytes(io_expr);
+    let projection_bytes = io_domain
+        .len()
+        .saturating_mul(
+            gene_ids
+                .len()
+                .saturating_add(usize::from(library_features.is_some())),
+        )
+        .saturating_mul(size_of::<f32>())
+        .saturating_add(gene_ids.len().saturating_mul(size_of::<Vec<f32>>()));
+    enforce_budget(
+        args,
+        "matrix projection and resident CSR",
+        csr_bytes.saturating_add(projection_bytes),
+    )?;
     let (per_gene, libsize) = load_matrix_fields(
         io_expr,
         &gene_ids,
@@ -109,7 +124,7 @@ pub(crate) fn compute_signal_dense_from_dataset(
         library_features.as_deref(),
     )?;
 
-    let result = analyze(args, io_domain, per_gene, libsize);
+    let result = analyze(args, io_domain, per_gene, libsize, csr_bytes);
     log_timing("dataset_path_total", t_total);
     result
 }
@@ -212,7 +227,7 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
         require_library_sizes,
         args.memory_budget_mb,
     )?;
-    analyze(args, &loaded.domain, loaded.values, loaded.library_sizes)
+    analyze(args, &loaded.domain, loaded.values, loaded.library_sizes, 0)
 }
 
 fn analyze(
@@ -220,6 +235,7 @@ fn analyze(
     io_domain: &kira_spatial_io::SpatialDomain,
     mut per_gene: Vec<Vec<f32>>,
     libsize: Option<Vec<f32>>,
+    resident_csr: usize,
 ) -> Result<LoadedSignal, OrchestratorError> {
     let analysis_input_digest =
         super::manifest::analysis_input_digest(io_domain, &per_gene, libsize.as_deref());
@@ -273,7 +289,7 @@ fn analyze(
             *valid &= count >= args.min_counts;
         }
     }
-    check_analysis_budget(args, &grid, valid.len(), per_gene.len())?;
+    check_analysis_budget(args, &grid, valid.len(), per_gene.len(), resident_csr)?;
     let core_domain = grid.to_core_domain_with_mask(&valid)?;
 
     let needs_index = args.signal != SignalKind::Raw
@@ -344,6 +360,7 @@ fn check_analysis_budget(
     grid: &GridMapping,
     observations: usize,
     fields: usize,
+    resident_csr: usize,
 ) -> Result<(), OrchestratorError> {
     // Count retained fields, their core copies and a one-field rendering buffer.
     let sparse_bytes =
@@ -354,11 +371,30 @@ fn check_analysis_budget(
         + usize::from(args.domains)
         + usize::from(args.colocalize.is_some()) * 2;
     let dense_bytes = cells.saturating_mul(4_usize.saturating_mul(fields.saturating_add(maps)));
-    let estimated = sparse_bytes.saturating_add(dense_bytes);
+    enforce_budget(
+        args,
+        "dense analysis buffers and resident CSR",
+        resident_csr
+            .saturating_add(sparse_bytes)
+            .saturating_add(dense_bytes),
+    )
+}
+
+fn resident_csr_bytes(matrix: &BinsCsr) -> usize {
+    let offsets = match &matrix.indptr {
+        Indptr::U32(values) => values.capacity().saturating_mul(size_of::<u32>()),
+        Indptr::U64(values) => values.capacity().saturating_mul(size_of::<u64>()),
+    };
+    offsets
+        .saturating_add(matrix.indices.capacity().saturating_mul(size_of::<u32>()))
+        .saturating_add(matrix.data.capacity().saturating_mul(size_of::<f32>()))
+}
+
+fn enforce_budget(args: &RunArgs, stage: &str, estimated: usize) -> Result<(), OrchestratorError> {
     let budget = args.memory_budget_mb.saturating_mul(1024 * 1024);
     if estimated > budget {
         return Err(OrchestratorError::InvalidInputOwned(format!(
-            "dense analysis buffers require an estimated {estimated} bytes; configured memory budget is {budget} bytes"
+            "{stage} require an estimated {estimated} bytes; configured memory budget is {budget} bytes"
         )));
     }
     Ok(())
