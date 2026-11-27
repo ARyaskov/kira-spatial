@@ -281,73 +281,84 @@ fn read_unsigned(dataset: &hdf5::Dataset) -> Result<Vec<u32>, OrchestratorError>
 
 #[cfg(not(kira_spatial_local_crates))]
 fn read_string_dataset_any(ds: &hdf5::Dataset) -> Result<Vec<String>, OrchestratorError> {
-    if let Ok(vals) = ds.read_raw::<hdf5::types::VarLenUnicode>() {
-        return Ok(vals.into_iter().map(|v| v.to_string()).collect());
-    }
-    if let Ok(vals) = ds.read_raw::<hdf5::types::VarLenAscii>() {
-        return Ok(vals.into_iter().map(|v| v.to_string()).collect());
-    }
+    Ok(decode_strings(ds)?)
+}
 
-    macro_rules! try_fixed {
-        ($n:expr) => {
-            if let Ok(vals) = ds.read_raw::<hdf5::types::FixedAscii<$n>>() {
-                return Ok(vals
-                    .into_iter()
-                    .map(|v| v.as_str().trim_matches(char::from(0)).to_string())
-                    .collect());
-            }
-            if let Ok(vals) = ds.read_raw::<hdf5::types::FixedUnicode<$n>>() {
-                return Ok(vals
-                    .into_iter()
-                    .map(|v| v.as_str().trim_matches(char::from(0)).to_string())
-                    .collect());
-            }
-            if let Ok(vals) = ds.read_raw::<[u8; $n]>() {
-                return Ok(vals
-                    .into_iter()
-                    .map(|buf| {
-                        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                        String::from_utf8_lossy(&buf[..end]).trim().to_string()
-                    })
-                    .collect());
+#[cfg(not(kira_spatial_local_crates))]
+fn decode_strings(ds: &hdf5::Dataset) -> hdf5::Result<Vec<String>> {
+    use hdf5::types::{
+        FixedAscii, FixedUnicode, IntSize, TypeDescriptor, VarLenAscii, VarLenUnicode,
+    };
+    let descriptor = ds.dtype()?.to_descriptor()?;
+    match descriptor {
+        TypeDescriptor::VarLenAscii => {
+            return Ok(ds
+                .read_raw::<VarLenAscii>()?
+                .into_iter()
+                .map(|v| v.to_string())
+                .collect());
+        }
+        TypeDescriptor::VarLenUnicode => {
+            return Ok(ds
+                .read_raw::<VarLenUnicode>()?
+                .into_iter()
+                .map(|v| v.to_string())
+                .collect());
+        }
+        _ => (),
+    }
+    macro_rules! read_width {
+        ($capacity:expr) => {
+            match &descriptor {
+                TypeDescriptor::FixedAscii(width) if *width <= $capacity => {
+                    return Ok(ds
+                        .read_raw::<FixedAscii<$capacity>>()?
+                        .into_iter()
+                        .map(|value| value.to_string())
+                        .collect());
+                }
+                TypeDescriptor::FixedUnicode(width) if *width <= $capacity => {
+                    return Ok(ds
+                        .read_raw::<FixedUnicode<$capacity>>()?
+                        .into_iter()
+                        .map(|value| value.to_string())
+                        .collect());
+                }
+                TypeDescriptor::FixedArray(inner, width)
+                    if *width == $capacity && **inner == TypeDescriptor::Unsigned(IntSize::U1) =>
+                {
+                    return Ok(ds
+                        .read_raw::<[u8; $capacity]>()?
+                        .iter()
+                        .map(|bytes| {
+                            let end = bytes
+                                .iter()
+                                .position(|&byte| byte == 0)
+                                .unwrap_or(bytes.len());
+                            String::from_utf8_lossy(&bytes[..end]).trim().to_owned()
+                        })
+                        .collect());
+                }
+                _ => (),
             }
         };
     }
-    try_fixed!(16);
-    try_fixed!(24);
-    try_fixed!(32);
-    try_fixed!(48);
-    try_fixed!(64);
-    try_fixed!(96);
-    try_fixed!(128);
-    try_fixed!(192);
-    try_fixed!(256);
-    try_fixed!(384);
-    try_fixed!(512);
-    try_fixed!(768);
-    try_fixed!(1024);
-    try_fixed!(1536);
-    try_fixed!(2048);
-
-    let n = ds.size();
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    if let Ok(raw) = ds.read_raw::<u8>()
-        && !raw.is_empty()
-        && raw.len().is_multiple_of(n)
-    {
-        let width = raw.len() / n;
-        let mut out = Vec::with_capacity(n);
-        for chunk in raw.chunks_exact(width) {
-            let end = chunk.iter().position(|&b| b == 0).unwrap_or(chunk.len());
-            out.push(String::from_utf8_lossy(&chunk[..end]).trim().to_string());
-        }
-        return Ok(out);
-    }
-
-    Err(OrchestratorError::InvalidInputOwned(format!(
-        "unsupported string dataset type at {}",
-        ds.name()
+    read_width!(16);
+    read_width!(24);
+    read_width!(32);
+    read_width!(48);
+    read_width!(64);
+    read_width!(96);
+    read_width!(128);
+    read_width!(192);
+    read_width!(256);
+    read_width!(384);
+    read_width!(512);
+    read_width!(768);
+    read_width!(1024);
+    read_width!(1536);
+    read_width!(2048);
+    Err(hdf5::Error::Internal(format!(
+        "unsupported string type {descriptor}"
     )))
 }
