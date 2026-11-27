@@ -1,10 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hdf5::types::VarLenUnicode;
 use serde_json::Value;
+
+// Avoid spawning a CLI process while another test holds an HDF5 fixture open.
+static HDF5_FIXTURE: Mutex<()> = Mutex::new(());
 
 struct FixtureDir(PathBuf);
 
@@ -84,6 +88,7 @@ fn write_checkerboard_matrix(root: &Path) {
 
 #[test]
 fn matrix_run_writes_gene_maps_and_panel_statistics() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
     let fixture = FixtureDir::new();
     write_checkerboard_matrix(&fixture.0);
     let out_dir = fixture.0.join("out");
@@ -132,4 +137,104 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
         let map = image::open(out_dir.join(name)).unwrap();
         assert_eq!((map.width(), map.height()), (2, 2));
     }
+}
+
+fn write_slice_group(group: &hdf5::Group, rows: &[u32], cols: &[u32], counts: &[u32]) {
+    for (name, data) in [("row", rows), ("col", cols), ("data", counts)] {
+        group
+            .new_dataset_builder()
+            .with_data(data)
+            .create(name)
+            .unwrap();
+    }
+}
+
+#[test]
+fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    let path = fixture.0.join("sample_feature_slice.h5");
+    {
+        let file = hdf5::File::create(&path).unwrap();
+        let features = file.create_group("features").unwrap();
+        for (name, strings) in [
+            ("name", ["Zero", "Expressed"]),
+            ("id", ["id_zero", "id_expr"]),
+        ] {
+            let values = strings.map(|value| value.parse::<VarLenUnicode>().unwrap());
+            features
+                .new_dataset_builder()
+                .with_data(&values)
+                .create(name)
+                .unwrap();
+        }
+        let slices = file.create_group("feature_slices").unwrap();
+        write_slice_group(
+            &slices.create_group("1").unwrap(),
+            &[0, 1],
+            &[0, 1],
+            &[1, 1],
+        );
+        let mask = file
+            .create_group("masks")
+            .unwrap()
+            .create_group("filtered")
+            .unwrap();
+        write_slice_group(&mask, &[1, 0, 0, 1], &[1, 0, 1, 0], &[1; 4]);
+        let total = file
+            .create_group("umis")
+            .unwrap()
+            .create_group("total")
+            .unwrap();
+        write_slice_group(&total, &[0, 0, 1, 1], &[0, 1, 0, 1], &[4; 4]);
+    }
+
+    {
+        let file = hdf5::File::open(&path).unwrap();
+        assert!(
+            file.link_exists("feature_slices"),
+            "{:?}",
+            file.member_names()
+        );
+        assert!(file.group("masks").unwrap().link_exists("filtered"));
+    }
+    let run = |name: &str| {
+        let out_dir = fixture.0.join(name);
+        let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--h5"])
+            .arg(&path)
+            .arg("--out-dir")
+            .arg(&out_dir)
+            .args([
+                "--genes",
+                "id_zero,Expressed",
+                "--signal",
+                "raw",
+                "--min-counts",
+                "3",
+                "--spatial-stats",
+                "--stats-permutations",
+                "19",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(out_dir.join("gene.id_zero.webp").is_file());
+        fs::read(out_dir.join("spatial_stats.json")).unwrap()
+    };
+    let fresh = run("fresh");
+    fs::write(
+        fixture.0.join("barcode_mappings.kira_spatial.libsize"),
+        b"stale",
+    )
+    .unwrap();
+    fs::write(path.with_extension("features.index.cache.json"), b"stale").unwrap();
+    assert_eq!(run("with_old_sidecars"), fresh);
+    let stats: Value = serde_json::from_slice(&fresh).unwrap();
+    assert_eq!(stats["n_valid"], 4);
+    assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
 }

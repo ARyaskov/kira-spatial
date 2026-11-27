@@ -12,6 +12,8 @@ pub(crate) enum OrchestratorError {
     Json(#[from] serde_json::Error),
     #[error("image error: {0}")]
     Image(#[from] image::ImageError),
+    #[error("HDF5 error: {0}")]
+    Hdf5(#[from] hdf5::Error),
     #[error("io-loader error: {0}")]
     SpatialIo(#[from] kira_spatial_io::SpatialIoError),
     #[error("field error: {0}")]

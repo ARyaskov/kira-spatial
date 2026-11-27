@@ -12,10 +12,7 @@ use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
 use crate::image_render::write_per_gene_signal_webps;
 use kira_spatial_io::{Dataset, LoadConfig};
-use load::{
-    compute_signal_dense_from_dataset, compute_signal_dense_from_feature_slice,
-    is_feature_slice_matrix_missing,
-};
+use load::{compute_signal_dense_from_dataset, compute_signal_dense_from_feature_slice};
 use render::{render_outputs, resolve_contour_levels};
 
 pub(crate) use grid::GridMapping;
@@ -46,19 +43,22 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
         ));
     }
 
+    if args.normalize == crate::cli::NormalizeMode::CpmLog1p
+        && (!args.target_sum.is_finite() || args.target_sum <= 0.0)
+    {
+        return Err(OrchestratorError::InvalidInput(
+            "target_sum must be finite and > 0",
+        ));
+    }
+
     create_dir_all(&args.out_dir)?;
 
     let t_load_signal = Instant::now();
-    let loaded = if crate::feature_slice::detect_feature_slice_paths(&args.h5).is_some() {
-        compute_signal_dense_from_feature_slice(&args)?
+    let loaded = if let Some(input) = crate::feature_slice::detect_feature_slice(&args.h5)? {
+        compute_signal_dense_from_feature_slice(&args, &input)?
     } else {
-        match Dataset::open_h5(&args.h5, LoadConfig::default()) {
-            Ok(dataset) => compute_signal_dense_from_dataset(&args, &dataset)?,
-            Err(err) if is_feature_slice_matrix_missing(&err) => {
-                compute_signal_dense_from_feature_slice(&args)?
-            }
-            Err(err) => return Err(err.into()),
-        }
+        let dataset = Dataset::open_h5(&args.h5, LoadConfig::default())?;
+        compute_signal_dense_from_dataset(&args, &dataset)?
     };
     let load::LoadedSignal {
         grid,

@@ -22,7 +22,9 @@ Outputs are deterministic for identical inputs and options.
 
 By default the command generates only per-gene images.
 
-On Windows, install the HDF5 command-line tools before running the pipeline. Download the CLI installer from the official HDF Group releases page: [https://github.com/HDFGroup/hdf5/releases](https://github.com/HDFGroup/hdf5/releases). For example, `hdf5-2.1.1-win-vs2022_cl.msi` provides `h5dump.exe` and the required runtime files.
+Visium HD feature slices use the tissue mask in `/masks/filtered` and total
+UMIs in `/umis/total`. For files without total UMIs, choose `--normalize log1p`
+or `--normalize none` and omit count QC.
 
 Use `--genes` with a comma-separated list to aggregate multiple genes, for example `--genes EPCAM,KRT19,MSLN`.
 

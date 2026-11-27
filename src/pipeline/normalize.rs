@@ -7,41 +7,40 @@ use crate::error::OrchestratorError;
 #[inline]
 fn log1p_nonneg(v: f32) -> f32 {
     let x = if v.is_finite() { v.max(0.0) } else { 0.0 };
-    (1.0_f32 + x).ln()
+    x.ln_1p()
 }
 
-/// Apply per-bin normalization to one gene's dense values in place.
-/// `libsize` (per bin total counts) is required for CPM; when absent, the
-/// `CpmLog1p` mode degrades to `Log1p`.
+/// Transform a gene using library sizes aligned to its analysis bins.
 pub(crate) fn normalize_gene(
     values: &mut [f32],
     libsize: Option<&[f32]>,
     mode: NormalizeMode,
     target_sum: f32,
-) {
+) -> Result<(), OrchestratorError> {
     match mode {
         NormalizeMode::None => {}
         NormalizeMode::Log1p => {
-            for v in values.iter_mut() {
-                *v = log1p_nonneg(*v);
+            for value in values {
+                *value = log1p_nonneg(*value);
             }
         }
-        NormalizeMode::CpmLog1p => match libsize {
-            Some(ls) if ls.len() == values.len() && target_sum.is_finite() && target_sum > 0.0 => {
-                for (i, v) in values.iter_mut().enumerate() {
-                    let l = ls[i];
-                    let scaled = if l > 0.0 { *v / l * target_sum } else { 0.0 };
-                    *v = log1p_nonneg(scaled);
-                }
+        NormalizeMode::CpmLog1p => {
+            let libsize = libsize
+                .filter(|counts| counts.len() == values.len())
+                .ok_or(OrchestratorError::InvalidInput(
+                    "library-size normalization requires total UMI counts aligned with the expression bins",
+                ))?;
+            for (value, &total) in values.iter_mut().zip(libsize) {
+                let scaled = if total > 0.0 && total.is_finite() && value.is_finite() {
+                    f64::from(value.max(0.0)) * f64::from(target_sum) / f64::from(total)
+                } else {
+                    0.0
+                };
+                *value = scaled.ln_1p() as f32;
             }
-            // No library size available (e.g. feature-slice path): log1p only.
-            _ => {
-                for v in values.iter_mut() {
-                    *v = log1p_nonneg(*v);
-                }
-            }
-        },
+        }
     }
+    Ok(())
 }
 
 /// Aggregate already-normalized per-gene fields into a single field.

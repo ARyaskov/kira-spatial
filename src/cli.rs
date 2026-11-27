@@ -79,10 +79,7 @@ pub(crate) struct RunArgs {
     /// Optional Gaussian sigma for Laplacian image smoothing (LoG-like).
     #[arg(long, default_value_t = 0.0)]
     pub(crate) laplacian_sigma: f32,
-    /// Per-bin expression normalization applied BEFORE any operator.
-    /// `cpm-log1p` = library-size (CP10K-style) + log1p; `log1p` = log1p only;
-    /// `none` = raw counts (legacy). CPM requires a full expression matrix; on
-    /// feature-slice inputs (no library size) it falls back to log1p.
+    /// Expression transform before spatial analysis. cpm-log1p requires total UMIs.
     #[arg(long, value_enum, default_value = "cpm-log1p")]
     pub(crate) normalize: NormalizeMode,
     /// Target sum for CPM-style library-size normalization (1e4 = CP10K, as in
