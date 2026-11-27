@@ -15,13 +15,13 @@ pub(crate) struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Command {
-    /// Run full deterministic pipeline from H5 to 3D exports.
+    /// Analyze a spatial dataset and export images or 3D artifacts.
     Run(RunArgs),
 }
 
 #[derive(Debug, Parser, serde::Serialize)]
 pub(crate) struct RunArgs {
-    /// Space Ranger output directory, feature-barcode H5, or feature_slice.h5.
+    /// Space Ranger output directory, matrix H5, feature_slice.h5, or .kira-spatial.bin.
     #[arg(long = "input", visible_alias = "h5")]
     #[serde(skip)]
     pub(crate) input: PathBuf,
@@ -31,7 +31,7 @@ pub(crate) struct RunArgs {
     /// Select the matrix when the input is a Space Ranger directory.
     #[arg(long, value_enum)]
     pub(crate) matrix: Option<MatrixSelection>,
-    /// Comma-separated gene symbols to aggregate, for example: EPCAM,KRT19,MSLN.
+    /// Comma-separated feature IDs or names. Use type:ID to disambiguate IDs.
     #[arg(long, required = true, value_delimiter = ',')]
     pub(crate) genes: Vec<String>,
     /// Output directory for all generated artifacts.

@@ -139,6 +139,37 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
     }
 }
 
+#[test]
+fn cached_binary_preserves_analysis_output() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    let matrix = fixture.0.join("matrix.h5");
+    let binary = fixture.0.join("matrix.kira-spatial.bin");
+    let dataset =
+        kira_spatial_io::Dataset::open_h5(&matrix, kira_spatial_io::LoadConfig::default()).unwrap();
+    dataset.export_kira_bin(&binary).unwrap();
+
+    let run = |input: &Path, output: &str| {
+        let out = fixture.0.join(output);
+        let result = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(input)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--genes", "A", "--normalize", "none", "--signal", "raw"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read(out.join("gene.A.webp")).unwrap()
+    };
+    assert_eq!(run(&matrix, "direct"), run(&binary, "cached"));
+}
+
 fn write_slice_group(group: &hdf5::Group, rows: &[u32], cols: &[u32], counts: &[u32]) {
     for (name, data) in [("row", rows), ("col", cols), ("data", counts)] {
         group

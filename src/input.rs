@@ -19,6 +19,17 @@ pub(crate) fn open(args: &RunArgs) -> Result<Input, OrchestratorError> {
                 "--matrix selects a matrix in an input directory",
             ));
         }
+        if source
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+        {
+            if args.bin_size_um.is_some() {
+                return Err(OrchestratorError::InvalidInput(
+                    "the input binary already has a fixed bin size; use --bin-aggregate to coarsen",
+                ));
+            }
+            return Ok(Input::Matrix(Box::new(Dataset::from_kira_bin(source)?)));
+        }
         if let Some(slice) = detect_feature_slice(source)? {
             if args.bin_size_um.is_some_and(|size| size != 2) {
                 return Err(OrchestratorError::InvalidInput(

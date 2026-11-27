@@ -20,7 +20,9 @@ cargo run --release -- run \
 
 Outputs are deterministic for identical inputs and options.
 
-By default the command generates only per-gene images.
+By default the command generates per-gene images and `run.json`. The
+`--input` option also accepts Space Ranger output directories and v2
+`.kira-spatial.bin` files produced by `kira-spatial-io`.
 
 Visium HD feature slices use the tissue mask in `/masks/filtered` and total
 UMIs in `/umis/total`. For files without total UMIs, choose `--normalize log1p`
