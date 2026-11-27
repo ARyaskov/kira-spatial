@@ -79,6 +79,7 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
 
     let t_webp = Instant::now();
     let mut files = write_signal_webps(&args, &grid, &per_gene_signal_dense, &signal_dense)?;
+    files.extend(manifest::write_coordinate_table(&args.out_dir, &grid)?);
     log_timing("per_gene_webps", t_webp);
 
     if let Some(stats) = &stats {

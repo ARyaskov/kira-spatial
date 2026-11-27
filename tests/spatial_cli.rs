@@ -612,6 +612,31 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     assert_eq!(metadata["vertex_count"], 4);
     assert_eq!(metadata["triangle_count"], 2);
     assert_eq!(metadata["xy_units"], "full-resolution-pixel");
+    let run_manifest: Value =
+        serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+    let geometry = &run_manifest["geometry"];
+    assert_eq!(geometry["raster"]["coordinates"], "zero-based-row-column");
+    assert_eq!(
+        geometry["raster"]["coordinate_table"],
+        "spatial_coordinates.tsv"
+    );
+    assert_eq!(
+        geometry["surface_and_contours"]["xy_units"],
+        "full-resolution-pixel"
+    );
+    assert_eq!(geometry["spatial_signal"]["distance_units"], "spot-spacing");
+    let coordinates = fs::read_to_string(artifact(&out, "spatial_coordinates.tsv")).unwrap();
+    let mut spots: Vec<_> = coordinates.lines().skip(1).collect();
+    spots.sort_unstable();
+    assert_eq!(
+        spots,
+        [
+            "0\t0\t0\t0\t10\t10",
+            "0\t2\t0\t2\t20\t10",
+            "1\t1\t1\t1\t15\t19",
+            "1\t3\t1\t3\t25\t19"
+        ]
+    );
     let polylines: Value = serde_json::from_slice(
         &fs::read(artifact(&out, "polylines.level_0000-0.500000.json")).unwrap(),
     )

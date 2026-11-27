@@ -81,6 +81,10 @@ pub(crate) struct HexLocations {
 }
 
 impl GridMapping {
+    pub(crate) fn array_origin(&self) -> (u32, u32) {
+        (self.min_row, self.min_col)
+    }
+
     pub(crate) fn from_io_domain(
         domain: &kira_spatial_io::SpatialDomain,
     ) -> Result<Self, OrchestratorError> {

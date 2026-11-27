@@ -50,6 +50,11 @@ Add `--extended` to generate K3D mesh and contour exports. Add
 `--write-obj-ply` for OBJ and PLY. Classic Visium uses triangles between
 neighboring spots at their original pixel coordinates, and the same
 triangles determine the contours.
+The `geometry` section of `run.json` records the raster convention, surface
+and contour XY units, and the distance units of the spatial signal. For
+classic Visium, `spatial_coordinates.tsv` maps zero-based raster cells to
+array indices and source XY coordinates. Gradient and cross-gradient values
+on the Visium hex lattice use spot-spacing units for their spatial dimensions.
 
 ```bash
 cargo run --release -- run \

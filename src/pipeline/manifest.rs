@@ -122,6 +122,13 @@ pub(crate) fn write_run(
         env!("OUT_DIR"),
         "/build-provenance.json"
     )))?;
+    let (array_row, array_col) = grid.array_origin();
+    let square_units = if grid.physical_scale {
+        "micrometer"
+    } else {
+        "grid-index"
+    };
+    let hex = grid.hex_locations.as_ref();
     let report = json!({
         "version": "kira-spatial/run/v2",
         "producer_version": env!("CARGO_PKG_VERSION"),
@@ -133,7 +140,25 @@ pub(crate) fn write_run(
             "origin_x": grid.origin_x, "origin_y": grid.origin_y,
             "cell_step": grid.cell_step,
             "lattice": grid.lattice.name(),
-            "units": if grid.physical_scale { "micrometer" } else { "grid-index" },
+            "units": square_units,
+        },
+        "geometry": {
+            "raster": {
+                "coordinates": "zero-based-row-column",
+                "array_origin_row": array_row,
+                "array_origin_col": array_col,
+                "x_axis": "column",
+                "y_axis": "row",
+                "coordinate_table": hex.map(|_| COORDINATE_TABLE),
+                "coordinate_table_xy_units": hex.map(|locations| locations.units),
+            },
+            "surface_and_contours": args.extended.then(|| {
+                json!({ "xy_units": hex.map_or(square_units, |locations| locations.units) })
+            }),
+            "spatial_signal": {
+                "distance_units": if hex.is_some() { "spot-spacing" } else { square_units },
+                "neighbor_step": grid.cell_step,
+            },
         },
         "contour_levels": contour_levels,
         "artifact_dir": artifact_dir,
@@ -149,4 +174,29 @@ pub(crate) fn write_run(
     file.persist(destination.join("run.json"))
         .map_err(|error| error.error)?;
     Ok(())
+}
+
+const COORDINATE_TABLE: &str = "spatial_coordinates.tsv";
+
+pub(crate) fn write_coordinate_table(
+    directory: &Path,
+    grid: &GridMapping,
+) -> Result<Option<String>, OrchestratorError> {
+    let Some(locations) = &grid.hex_locations else {
+        return Ok(None);
+    };
+    let (array_row, array_col) = grid.array_origin();
+    let mut writer = BufWriter::new(fs::File::create(directory.join(COORDINATE_TABLE))?);
+    writeln!(writer, "raster_row\traster_col\tarray_row\tarray_col\tx\ty")?;
+    for &(index, [x, y]) in &locations.coordinates {
+        let (row, col) = (index / grid.nx, index % grid.nx);
+        writeln!(
+            writer,
+            "{row}\t{col}\t{}\t{}\t{x}\t{y}",
+            array_row as usize + row,
+            array_col as usize + col,
+        )?;
+    }
+    writer.flush()?;
+    Ok(Some(COORDINATE_TABLE.to_owned()))
 }
