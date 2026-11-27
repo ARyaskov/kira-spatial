@@ -14,12 +14,13 @@ use crate::pipeline::grid::{AnalysisIndex, GridMapping, Lattice, hex_neighbors};
 /// Global spatial-autocorrelation summary (serialized to `spatial_stats.json`).
 #[derive(Debug, Serialize)]
 pub(crate) struct SpatialStatsGlobal {
-    pub global_moran_i: f64,
+    pub global_moran_i: Option<f64>,
     pub global_moran_p_value: Option<f64>,
     pub global_moran_z_score: Option<f64>,
-    pub global_geary_c: f64,
+    pub global_geary_c: Option<f64>,
     pub n_valid: u32,
     pub weight_sum: f64,
+    pub undefined_reason: Option<&'static str>,
     pub permutations: u32,
     pub inference_scope: StatsScope,
     pub seed: u64,
@@ -61,11 +62,12 @@ pub(crate) struct DomainArtifacts {
 pub(crate) struct ColocalizeSummary {
     pub gene_a: String,
     pub gene_b: String,
-    pub global_bivariate_moran_r: f64,
+    pub global_bivariate_moran_r: Option<f64>,
     pub global_p_value: Option<f64>,
     pub global_z_score: Option<f64>,
     pub n_valid: u32,
     pub weight_sum: f64,
+    pub undefined_reason: Option<&'static str>,
     pub permutations: u32,
     pub inference_scope: StatsScope,
     pub seed: u64,
@@ -254,7 +256,20 @@ fn compute_colocalize(
 
     let local_q_sparse = res.local_q_value.values();
     let n_sig = local_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32;
-    let has_inference = permutation_config.permutations > 0 && res.weight_sum > 0.0;
+    let (weight_sum, undefined_reason) = if res.weight_sum > 0.0 {
+        (res.weight_sum, None)
+    } else {
+        let weight = lattice_weight_sum(index, grid.lattice, cfg.neighbor_radius)?;
+        let reason = if weight == 0.0 {
+            "no_edges"
+        } else if res.n_valid < 3 {
+            "insufficient_observations"
+        } else {
+            "constant_field"
+        };
+        (weight, Some(reason))
+    };
+    let has_inference = permutation_config.permutations > 0 && undefined_reason.is_none();
     let has_global_inference = has_inference && args.stats_scope.global();
     let local = local_maps(
         grid,
@@ -269,11 +284,12 @@ fn compute_colocalize(
         summary: ColocalizeSummary {
             gene_a,
             gene_b,
-            global_bivariate_moran_r: res.global_r,
+            global_bivariate_moran_r: undefined_reason.is_none().then_some(res.global_r),
             global_p_value: has_global_inference.then_some(res.global_p_value),
             global_z_score: has_global_inference.then_some(res.global_z_score),
             n_valid: res.n_valid,
-            weight_sum: res.weight_sum,
+            weight_sum,
+            undefined_reason,
             permutations: permutation_config.permutations,
             inference_scope: args.stats_scope,
             seed: args.stats_seed,
@@ -327,10 +343,20 @@ fn compute_spatial_stats(
         }
     }
 
-    let has_inference = permutation_config.permutations > 0
-        && inf.stats.n_valid >= 3
-        && inf.stats.weight_sum > 0.0
-        && inf.stats.variance * f64::from(inf.stats.n_valid) > cfg.eps;
+    let weight_sum = if inf.stats.weight_sum > 0.0 {
+        inf.stats.weight_sum
+    } else {
+        lattice_weight_sum(index, grid.lattice, 1)?
+    };
+    let undefined_reason = if weight_sum == 0.0 {
+        Some("no_edges")
+    } else if inf.stats.variance * f64::from(inf.stats.n_valid) <= cfg.eps {
+        Some("constant_field")
+    } else {
+        None
+    };
+    let has_inference =
+        permutation_config.permutations > 0 && inf.stats.n_valid >= 3 && undefined_reason.is_none();
     let has_global_inference = has_inference && args.stats_scope.global();
     let local_moran = local_maps(
         grid,
@@ -339,12 +365,17 @@ fn compute_spatial_stats(
         moran_q,
     )?;
     let global = SpatialStatsGlobal {
-        global_moran_i: inf.stats.global_moran_i,
+        global_moran_i: undefined_reason
+            .is_none()
+            .then_some(inf.stats.global_moran_i),
         global_moran_p_value: has_global_inference.then_some(inf.global_p_value),
         global_moran_z_score: has_global_inference.then_some(inf.global_z_score),
-        global_geary_c: inf.stats.global_geary_c,
+        global_geary_c: undefined_reason
+            .is_none()
+            .then_some(inf.stats.global_geary_c),
         n_valid: inf.stats.n_valid,
-        weight_sum: inf.stats.weight_sum,
+        weight_sum,
+        undefined_reason,
         permutations: permutation_config.permutations,
         inference_scope: args.stats_scope,
         seed: args.stats_seed,
@@ -366,6 +397,59 @@ fn compute_spatial_stats(
         getis_z: grid.scatter_to_dense(getis.z_score.values())?,
         getis_q: grid.scatter_to_dense(getis_q_sparse)?,
     })
+}
+
+// Older core results omit adjacency weights when the estimate is undefined.
+fn lattice_weight_sum(
+    index: &kcore::GridIndex,
+    lattice: Lattice,
+    radius: u32,
+) -> Result<f64, OrchestratorError> {
+    let spec = index.spec();
+    let reach_x = if lattice == Lattice::VisiumHex {
+        radius.saturating_mul(2)
+    } else {
+        radius
+    };
+    let max_x = i64::from(spec.width.saturating_sub(1).min(reach_x));
+    let max_y = i64::from(spec.height.saturating_sub(1).min(radius));
+    let radius = i64::from(radius);
+    let mut offsets = Vec::new();
+    for dy in 0..=max_y {
+        for dx in -max_x..=max_x {
+            if dy == 0 && dx <= 0 {
+                continue;
+            }
+            let inside = if lattice == Lattice::VisiumHex {
+                let q2 = dx - dy;
+                let q = q2 / 2;
+                q2 % 2 == 0 && q.abs().max((q + dy).abs()) <= radius
+            } else {
+                let (x, y, r) = (i128::from(dx), i128::from(dy), i128::from(radius));
+                x * x + y * y <= r * r
+            };
+            if inside {
+                offsets.push((dx, dy));
+            }
+        }
+    }
+    let mut edges = 0_u64;
+    for bin in 0..index.n_bins() {
+        if !index.bin_is_valid(bin) {
+            continue;
+        }
+        let (x, y) = index.grid_coord_of_bin(bin)?;
+        for &(dx, dy) in &offsets {
+            let gx = u32::try_from(i64::from(x) + dx);
+            let gy = u32::try_from(i64::from(y) + dy);
+            if let (Ok(gx), Ok(gy)) = (gx, gy)
+                && index.bin_at(gx, gy).is_some()
+            {
+                edges += 1;
+            }
+        }
+    }
+    Ok(2.0 * edges as f64)
 }
 
 fn permutation_config(args: &RunArgs) -> kcore::MoranInferenceConfig {

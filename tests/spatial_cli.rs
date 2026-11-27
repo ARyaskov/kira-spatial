@@ -624,3 +624,66 @@ fn automatic_contours_follow_signed_panel_surface() {
     let lines: Value = serde_json::from_slice(&fs::read(artifact(&out, file)).unwrap()).unwrap();
     assert!(!lines["polylines"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn constant_fields_keep_graph_weights_and_report_undefined_estimates() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    let matrix = fixture.0.join("matrix.h5");
+    {
+        let h5 = hdf5::File::open_rw(&matrix).unwrap();
+        h5.dataset("matrix/indices")
+            .unwrap()
+            .write(&[1_u32; 4])
+            .unwrap();
+    }
+    for (label, min_counts, reason, weights) in [
+        ("constant", "0", "constant_field", [8, 12]),
+        ("isolated", "1", "no_edges", [0, 0]),
+    ] {
+        let out = fixture.0.join(label);
+        let radius = if label == "constant" { "2" } else { "1" };
+        let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(&matrix)
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                "B",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--spatial-stats",
+                "--colocalize",
+                "B,B",
+                "--min-counts",
+                min_counts,
+                "--neighbor-radius",
+                radius,
+                "--stats-permutations",
+                "3",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stats: Value =
+            serde_json::from_slice(&fs::read(artifact(&out, "spatial_stats.json")).unwrap())
+                .unwrap();
+        let coloc: Value =
+            serde_json::from_slice(&fs::read(artifact(&out, "colocalize.json")).unwrap()).unwrap();
+        assert!(stats["global_moran_i"].is_null());
+        assert!(stats["global_geary_c"].is_null());
+        assert!(coloc["global_bivariate_moran_r"].is_null());
+        assert_eq!(stats["undefined_reason"], reason);
+        assert_eq!(coloc["undefined_reason"], reason);
+        assert_eq!(stats["weight_sum"], f64::from(weights[0]));
+        assert_eq!(coloc["weight_sum"], f64::from(weights[1]));
+    }
+}

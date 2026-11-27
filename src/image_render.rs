@@ -601,8 +601,14 @@ pub(crate) fn write_spatial_stats_outputs(
     };
     eprintln!(
         "[stats] global Moran's I = {:.4} ({inference}); Geary's C = {:.4}; locally significant bins (q<0.05) = {}",
-        stats.global.global_moran_i,
-        stats.global.global_geary_c,
+        stats
+            .global
+            .global_moran_i
+            .map_or_else(|| "undefined".to_owned(), |v| format!("{v:.4}")),
+        stats
+            .global
+            .global_geary_c
+            .map_or_else(|| "undefined".to_owned(), |v| format!("{v:.4}")),
         stats.global.n_local_significant_q05,
     );
     Ok(files)
@@ -673,10 +679,13 @@ pub(crate) fn write_colocalize_outputs(
         _ => "permutation inference unavailable".to_owned(),
     };
     eprintln!(
-        "[colocalize] {} vs {}: bivariate Moran = {:.4} ({inference}), local BH-q<0.05 bins = {}",
+        "[colocalize] {} vs {}: bivariate Moran = {} ({inference}), local BH-q<0.05 bins = {}",
         coloc.summary.gene_a,
         coloc.summary.gene_b,
-        coloc.summary.global_bivariate_moran_r,
+        coloc
+            .summary
+            .global_bivariate_moran_r
+            .map_or_else(|| "undefined".to_owned(), |v| format!("{v:.4}")),
         coloc.summary.n_local_significant_q05,
     );
     Ok(files)
