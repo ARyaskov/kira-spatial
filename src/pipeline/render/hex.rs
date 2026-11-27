@@ -6,7 +6,6 @@ use serde_json::json;
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
 use crate::pipeline::grid::HexLocations;
-use crate::pipeline::signal::normalize_for_contours;
 
 use super::{export_contours, export_mesh, mesh_files};
 
@@ -14,14 +13,13 @@ pub(super) fn render(
     args: &RunArgs,
     width: usize,
     locations: &HexLocations,
-    signal: &[f32],
+    normalized: &[f32],
     levels: &[f32],
     spec: HeightMapSpec,
 ) -> Result<Vec<String>, OrchestratorError> {
-    let normalized = normalize_for_contours(signal, spec);
     let mut positions = Vec::new();
     let mut values = Vec::new();
-    let mut point_at = vec![None; signal.len()];
+    let mut point_at = vec![None; normalized.len()];
     for &(cell, [x, y]) in &locations.coordinates {
         let value = normalized[cell];
         if !value.is_finite() {
@@ -42,7 +40,6 @@ pub(super) fn render(
     let mesh = triangulate(width, &point_at, positions)?;
     export_mesh(args, &mesh)?;
     let mut files = mesh_files(args);
-    let levels = if args.no_contours { &[] } else { levels };
     files.extend(export_contours(
         args,
         levels.iter().map(|&level| contour(&mesh, &values, level)),

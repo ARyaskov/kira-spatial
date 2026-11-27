@@ -14,27 +14,35 @@ use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
 use crate::pipeline::grid::GridMapping;
 use crate::pipeline::log_timing;
-use crate::pipeline::signal::{
-    build_height_spec, median_or_default, normalize_for_contours, percentile_from_sorted,
-};
+use crate::pipeline::signal::{build_height_spec, normalize_for_contours, percentile_from_sorted};
 
 pub(crate) fn render_outputs(
     args: &RunArgs,
     grid: &GridMapping,
     signal_dense: &[f32],
-    contour_levels: &[f32],
-) -> Result<Vec<String>, OrchestratorError> {
+) -> Result<(Vec<String>, Vec<f32>), OrchestratorError> {
     let t_total = Instant::now();
     let height_spec = build_height_spec(args)?;
+    let normalized = (!args.no_contours || grid.hex_locations.is_some())
+        .then(|| normalize_for_contours(signal_dense, height_spec));
+    let levels = if args.no_contours {
+        Vec::new()
+    } else {
+        resolve_contour_levels(
+            &args.contour_levels,
+            normalized.as_deref().unwrap_or_default(),
+        )?
+    };
     if let Some(locations) = &grid.hex_locations {
-        return hex::render(
+        let files = hex::render(
             args,
             grid.nx,
             locations,
-            signal_dense,
-            contour_levels,
+            normalized.as_deref().unwrap_or_default(),
+            &levels,
             height_spec,
-        );
+        )?;
+        return Ok((files, levels));
     }
     let mesh_domain = SpatialDomain::new(
         grid.nx,
@@ -84,18 +92,16 @@ pub(crate) fn render_outputs(
     }
 
     let mut files = mesh_files(args);
-    let contour_enabled = !args.no_contours && !contour_levels.is_empty();
-    if contour_enabled {
+    if let Some(normed) = normalized.as_deref().filter(|_| !levels.is_empty()) {
         let t_contours = Instant::now();
-        let normed = normalize_for_contours(signal_dense, height_spec);
-        let normed_field = ScalarField::new(mesh_domain, &normed)?;
-        let multi = extract_contours(&normed_field, contour_levels)?;
+        let normed_field = ScalarField::new(mesh_domain, normed)?;
+        let multi = extract_contours(&normed_field, &levels)?;
         files.extend(export_contours(args, multi.contours, height_spec)?);
         log_timing("contour_pipeline", t_contours);
     }
 
-    let contour_meta = contour_enabled.then_some(ContourMetaInput {
-        levels: contour_levels,
+    let contour_meta = (!levels.is_empty()).then_some(ContourMetaInput {
+        levels: &levels,
         quantize: Quantize {
             grid: args.quantize_grid,
         },
@@ -105,7 +111,7 @@ pub(crate) fn render_outputs(
 
     files.push("metadata.json".to_owned());
     log_timing("render_outputs_total", t_total);
-    Ok(files)
+    Ok((files, levels))
 }
 
 fn export_mesh(args: &RunArgs, mesh: &Mesh) -> Result<(), OrchestratorError> {
@@ -210,13 +216,10 @@ fn retain_observed_cells(mesh: &mut Mesh, signal: &[f32]) {
     mesh.indices.truncate(retained);
 }
 
-pub(crate) fn resolve_contour_levels(
-    args: &RunArgs,
-    per_gene_signal_dense: &[(String, Vec<f32>)],
-) -> Result<Vec<f32>, OrchestratorError> {
-    let raw = args.contour_levels.trim();
+fn resolve_contour_levels(raw: &str, normalized: &[f32]) -> Result<Vec<f32>, OrchestratorError> {
+    let raw = raw.trim();
     if raw.eq_ignore_ascii_case("auto") {
-        return resolve_auto_contour_levels(args, per_gene_signal_dense);
+        return Ok(resolve_auto_contour_levels(normalized));
     }
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -248,54 +251,25 @@ pub(crate) fn resolve_contour_levels(
     Ok(levels)
 }
 
-pub(crate) fn resolve_auto_contour_levels(
-    args: &RunArgs,
-    per_gene_signal_dense: &[(String, Vec<f32>)],
-) -> Result<Vec<f32>, OrchestratorError> {
-    let height_spec = build_height_spec(args)?;
-    let mut p70 = Vec::<f32>::new();
-    let mut p80 = Vec::<f32>::new();
-    let mut p90 = Vec::<f32>::new();
-
-    for (_, signal_dense) in per_gene_signal_dense {
-        let normed = normalize_for_contours(signal_dense, height_spec);
-        let mut finite_pos = normed
-            .into_iter()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .collect::<Vec<_>>();
-        if finite_pos.is_empty() {
-            finite_pos = signal_dense
-                .iter()
-                .copied()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .collect::<Vec<_>>();
-        }
-        if finite_pos.is_empty() {
-            continue;
-        }
-        finite_pos.sort_by(f32::total_cmp);
-        p70.push(percentile_from_sorted(&finite_pos, 70.0));
-        p80.push(percentile_from_sorted(&finite_pos, 80.0));
-        p90.push(percentile_from_sorted(&finite_pos, 90.0));
+fn resolve_auto_contour_levels(normalized: &[f32]) -> Vec<f32> {
+    let mut finite: Vec<_> = normalized
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    finite.sort_unstable_by(f32::total_cmp);
+    let (Some(&min), Some(&max)) = (finite.first(), finite.last()) else {
+        return Vec::new();
+    };
+    let mut levels: Vec<_> = [70.0, 80.0, 90.0]
+        .into_iter()
+        .map(|p| percentile_from_sorted(&finite, p))
+        .filter(|&level| level > min && level < max)
+        .collect();
+    levels.dedup();
+    if levels.is_empty() && min < max {
+        let midpoint = min.midpoint(max);
+        levels.push(if midpoint > min { midpoint } else { max });
     }
-
-    let mut levels = vec![
-        median_or_default(&mut p70, 0.2),
-        median_or_default(&mut p80, 0.4),
-        median_or_default(&mut p90, 0.6),
-    ];
-    if levels.iter().all(|v| !v.is_finite() || *v <= 0.0) {
-        levels = vec![0.2, 0.4, 0.6];
-    }
-    levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    levels.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
-    eprintln!(
-        "[timing] contour_levels_auto levels={}",
-        levels
-            .iter()
-            .map(|v| format!("{v:.6}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    Ok(levels)
+    levels
 }

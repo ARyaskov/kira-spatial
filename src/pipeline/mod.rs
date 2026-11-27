@@ -14,7 +14,7 @@ use crate::error::OrchestratorError;
 use crate::image_render::write_per_gene_signal_webps;
 use crate::input::Input;
 use load::{compute_signal_dense_from_dataset, compute_signal_dense_from_feature_slice};
-use render::{render_outputs, resolve_contour_levels};
+use render::render_outputs;
 
 pub(crate) use grid::GridMapping;
 pub(crate) use signal::{build_height_spec, normalize_for_contours, percentile_from_sorted};
@@ -104,19 +104,13 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
         log_timing("colocalize_outputs", t_col);
     }
 
-    let mut contour_levels = Vec::new();
-    if args.extended {
-        contour_levels = resolve_contour_levels(&args, &per_gene_signal_dense)?;
-        files.extend(render_outputs(
-            &args,
-            &grid,
-            &signal_dense,
-            &contour_levels,
-        )?);
-    }
-    if args.no_contours {
-        contour_levels.clear();
-    }
+    let contour_levels = if args.extended {
+        let (rendered, levels) = render_outputs(&args, &grid, &signal_dense)?;
+        files.extend(rendered);
+        levels
+    } else {
+        Vec::new()
+    };
     let artifact_dir = format!(
         "runs/{}",
         args.out_dir

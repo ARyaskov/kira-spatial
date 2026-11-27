@@ -51,19 +51,6 @@ pub(crate) fn percentile_from_sorted(sorted: &[f32], pct: f32) -> f32 {
     low + frac * (high - low)
 }
 
-pub(crate) fn median_or_default(values: &mut [f32], default: f32) -> f32 {
-    if values.is_empty() {
-        return default;
-    }
-    values.sort_by(f32::total_cmp);
-    let mid = values.len() / 2;
-    if values.len().is_multiple_of(2) {
-        0.5 * (values[mid - 1] + values[mid])
-    } else {
-        values[mid]
-    }
-}
-
 pub(crate) fn build_height_spec(args: &RunArgs) -> Result<HeightMapSpec, OrchestratorError> {
     if !args.z_scale.is_finite() || !args.z_offset.is_finite() {
         return Err(OrchestratorError::InvalidInput(

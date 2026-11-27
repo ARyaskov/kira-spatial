@@ -574,3 +574,53 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
         );
     }
 }
+
+#[test]
+fn automatic_contours_follow_signed_panel_surface() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    let out = fixture.0.join("auto");
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(fixture.0.join("matrix.h5"))
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            "A,B",
+            "--signal",
+            "raw",
+            "--normalize",
+            "none",
+            "--height-mode",
+            "signed",
+            "--normalization",
+            "none",
+            "--extended",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let index: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+    let levels = index["contour_levels"].as_array().unwrap();
+    assert!(!levels.is_empty());
+    assert!(
+        levels
+            .iter()
+            .all(|level| level.as_f64().is_some_and(|v| v > -1.0 && v < 1.0))
+    );
+    let file = index["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|name| name.starts_with("polylines.") && name.ends_with(".json"))
+        .unwrap();
+    let lines: Value = serde_json::from_slice(&fs::read(artifact(&out, file)).unwrap()).unwrap();
+    assert!(!lines["polylines"].as_array().unwrap().is_empty());
+}
