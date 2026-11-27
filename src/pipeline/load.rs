@@ -143,7 +143,7 @@ pub(crate) fn compute_signal_dense_from_dataset(
             gene_id,
             kcore::GeneFieldConfig::default(),
         )?;
-        let mut vals: Vec<f32> = gene_field.values().iter().map(|&v| v as f32).collect();
+        let mut vals = gene_field.values().to_vec();
         crate::pipeline::normalize::normalize_gene(
             &mut vals,
             Some(&libsize),
@@ -156,8 +156,13 @@ pub(crate) fn compute_signal_dense_from_dataset(
     // Optional bin aggregation: pool fine bins into N×N super-bins for the whole
     // downstream pipeline (operators, images, stats).
     let (grid, core_domain, valid, libsize, per_gene_norm) = if args.bin_aggregate > 1 {
-        let (g, d, v, ls, pg) =
-            apply_bin_aggregate(&grid, &valid, Some(&libsize), &per_gene_norm, args.bin_aggregate)?;
+        let (g, d, v, ls, pg) = apply_bin_aggregate(
+            &grid,
+            &valid,
+            Some(&libsize),
+            &per_gene_norm,
+            args.bin_aggregate,
+        )?;
         (g, d, v, ls.unwrap_or_default(), pg)
     } else {
         (grid, core_domain, valid, libsize, per_gene_norm)
@@ -230,8 +235,14 @@ pub(crate) fn compute_signal_dense_from_dataset(
         .map(|g| g.as_str())
         .zip(per_gene_norm.iter().map(|v| v.as_slice()))
         .collect();
-    let (stats, domains, coloc) =
-        build_extras(&core_gene, &core_domain, &grid, args, &per_gene_ref, Some(&libsize))?;
+    let (stats, domains, coloc) = build_extras(
+        &core_gene,
+        &core_domain,
+        &grid,
+        args,
+        &per_gene_ref,
+        Some(&libsize),
+    )?;
     log_timing("dataset_path_total", t_total);
     Ok(LoadedSignal {
         grid,
@@ -395,8 +406,13 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
     }
     let (grid, core_domain, valid, libsize_opt) = if args.bin_aggregate > 1 {
         let fine_pg: Vec<Vec<f32>> = per_gene_sparse.iter().map(|(_, v)| v.clone()).collect();
-        let (cg, cd, cv, cls, cpg) =
-            apply_bin_aggregate(&grid, &valid, libsize_opt.as_deref(), &fine_pg, args.bin_aggregate)?;
+        let (cg, cd, cv, cls, cpg) = apply_bin_aggregate(
+            &grid,
+            &valid,
+            libsize_opt.as_deref(),
+            &fine_pg,
+            args.bin_aggregate,
+        )?;
         for (k, (_, v)) in per_gene_sparse.iter_mut().enumerate() {
             *v = cpg[k].clone();
         }

@@ -149,7 +149,11 @@ impl RunArgs {
     /// Parsed `--colocalize` gene pair, if provided and well-formed.
     pub(crate) fn colocalize_pair(&self) -> Option<(String, String)> {
         let raw = self.colocalize.as_ref()?;
-        let parts: Vec<&str> = raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = raw
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() == 2 {
             Some((parts[0].to_string(), parts[1].to_string()))
         } else {

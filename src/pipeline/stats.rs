@@ -82,6 +82,12 @@ pub(crate) struct ColocalizeArtifacts {
     pub local_q: Vec<f32>,
 }
 
+pub(crate) type AnalysisArtifacts = (
+    Option<SpatialStatsArtifacts>,
+    Option<DomainArtifacts>,
+    Option<ColocalizeArtifacts>,
+);
+
 /// Compute optional spatial-stats, spatial-domain, and co-localization artifacts
 /// from the normalized fields, gated by CLI flags. `per_gene` holds the per-gene
 /// normalized values aligned by gene name (used only for `--colocalize`).
@@ -92,14 +98,7 @@ pub(crate) fn build_extras(
     args: &RunArgs,
     per_gene: &[(&str, &[f32])],
     qc_libsize: Option<&[f32]>,
-) -> Result<
-    (
-        Option<SpatialStatsArtifacts>,
-        Option<DomainArtifacts>,
-        Option<ColocalizeArtifacts>,
-    ),
-    OrchestratorError,
-> {
+) -> Result<AnalysisArtifacts, OrchestratorError> {
     if !(args.spatial_stats || args.domains || args.colocalize.is_some()) {
         return Ok((None, None, None));
     }
@@ -165,9 +164,11 @@ fn compute_colocalize(
     args: &RunArgs,
     per_gene: &[(&str, &[f32])],
 ) -> Result<ColocalizeArtifacts, OrchestratorError> {
-    let (gene_a, gene_b) = args.colocalize_pair().ok_or(OrchestratorError::InvalidInput(
-        "--colocalize expects exactly two comma-separated gene names: GENE_A,GENE_B",
-    ))?;
+    let (gene_a, gene_b) = args
+        .colocalize_pair()
+        .ok_or(OrchestratorError::InvalidInput(
+            "--colocalize expects exactly two comma-separated gene names: GENE_A,GENE_B",
+        ))?;
     let find = |name: &str| -> Result<&[f32], OrchestratorError> {
         per_gene
             .iter()
@@ -200,7 +201,7 @@ fn compute_colocalize(
         },
     )?;
 
-    let local_q_sparse = to_f32_vec(&res.local_q_value);
+    let local_q_sparse = res.local_q_value.values();
     let n_sig = local_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32;
 
     // Effect-size-first interpretation. At HD scale (millions of bins) a
@@ -262,13 +263,9 @@ fn compute_colocalize(
         },
         nx: grid.nx,
         ny: grid.ny,
-        local_z: grid.scatter_to_dense(&to_f32_vec(&res.local_z_score))?,
-        local_q: grid.scatter_to_dense(&local_q_sparse)?,
+        local_z: grid.scatter_to_dense(res.local_z_score.values())?,
+        local_q: grid.scatter_to_dense(local_q_sparse)?,
     })
-}
-
-fn to_f32_vec(field: &kcore::Field<'_>) -> Vec<f32> {
-    field.values().iter().map(|&v| v as f32).collect()
 }
 
 fn compute_spatial_stats(
@@ -291,8 +288,8 @@ fn compute_spatial_stats(
     let getis = kcore::compute_getis_ord_gstar_local(core_gene, &gi, cfg)?;
 
     // Count locally significant bins (BH-q < 0.05) across both statistics.
-    let moran_q = to_f32_vec(&inf.local_q_value);
-    let getis_q_sparse = to_f32_vec(&getis.q_value);
+    let moran_q = inf.local_q_value.values();
+    let getis_q_sparse = getis.q_value.values();
     let mut n_sig = 0_u32;
     for (&mq, &gq) in moran_q.iter().zip(getis_q_sparse.iter()) {
         if mq < 0.05 || gq < 0.05 {
@@ -317,10 +314,10 @@ fn compute_spatial_stats(
         global,
         nx: grid.nx,
         ny: grid.ny,
-        local_moran_z: grid.scatter_to_dense(&to_f32_vec(&inf.local_z_score))?,
-        local_moran_q: grid.scatter_to_dense(&moran_q)?,
-        getis_z: grid.scatter_to_dense(&to_f32_vec(&getis.z_score))?,
-        getis_q: grid.scatter_to_dense(&getis_q_sparse)?,
+        local_moran_z: grid.scatter_to_dense(inf.local_z_score.values())?,
+        local_moran_q: grid.scatter_to_dense(moran_q)?,
+        getis_z: grid.scatter_to_dense(getis.z_score.values())?,
+        getis_q: grid.scatter_to_dense(getis_q_sparse)?,
     })
 }
 

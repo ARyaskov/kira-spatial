@@ -595,7 +595,10 @@ pub(crate) fn write_domains_outputs(
 
     eprintln!(
         "[domains] {} domains (modularity = {:.4}, passes = {}, resolution = {:.2})",
-        dom.summary.n_communities, dom.summary.modularity, dom.summary.passes, dom.summary.resolution
+        dom.summary.n_communities,
+        dom.summary.modularity,
+        dom.summary.passes,
+        dom.summary.resolution
     );
     Ok(())
 }
@@ -665,8 +668,7 @@ fn render_diverging(dense: &[f32], nx: usize, ny: usize) -> Vec<u8> {
     let bg = [0.10_f32, 0.10, 0.12];
 
     let mut rgb = vec![0_u8; nx * ny * 3];
-    for i in 0..nx * ny {
-        let v = dense[i];
+    for (i, &v) in dense[..nx * ny].iter().enumerate() {
         let c = if !v.is_finite() || v == 0.0 {
             bg
         } else {
@@ -712,8 +714,8 @@ fn render_significant(z: &[f32], q: &[f32], nx: usize, ny: usize, q_thresh: f32)
 fn render_labels(labels_plus1: &[f32], nx: usize, ny: usize) -> Vec<u8> {
     let bg = [0.08_f32, 0.08, 0.10];
     let mut rgb = vec![0_u8; nx * ny * 3];
-    for i in 0..nx * ny {
-        let lbl = labels_plus1[i].round() as i64;
+    for (i, &label) in labels_plus1[..nx * ny].iter().enumerate() {
+        let lbl = label.round() as i64;
         let c = if lbl <= 0 {
             bg
         } else {

@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
 use kira_spatial_core as kcore;
-use kira_spatial_field::gene_field;
-use kira_spatial_io::Dataset;
 use rayon::prelude::*;
 
 use crate::error::OrchestratorError;
@@ -12,85 +10,6 @@ fn sanitize(v: f32) -> f32 {
         if v == 0.0 { 0.0 } else { v }
     } else {
         0.0
-    }
-}
-
-/// Deterministic domain id for the kira-spatial-field contract; stable across
-/// releases so external `Field::from_gene` consumers can share caches.
-pub(crate) fn domain_id(len: usize) -> u64 {
-    0x4B49_5241_0000_0000_u64.wrapping_add(len as u64)
-}
-
-/// Exposes a `kira_spatial_io::Dataset` as an `ExpressionCsrView`, narrowing
-/// `indptr` from `u64` to `u32` to match the field-crate contract.
-pub(crate) struct FieldCsrAdapter {
-    indptr: Vec<u32>,
-    indices: Vec<u32>,
-    data: Vec<f32>,
-    gene_index: HashMap<String, usize>,
-}
-
-impl FieldCsrAdapter {
-    #[allow(dead_code)]
-    pub(crate) fn from_dataset(dataset: &Dataset) -> Result<Self, OrchestratorError> {
-        let csr = dataset.expression_csr();
-        let mut indptr = Vec::with_capacity(csr.indptr.len());
-        for i in 0..csr.indptr.len() {
-            let p = csr.indptr.get(i);
-            indptr.push(
-                u32::try_from(p)
-                    .map_err(|_| OrchestratorError::InvalidInput("csr indptr does not fit u32"))?,
-            );
-        }
-        let indices = csr.indices.clone();
-        let data = csr.data.clone();
-
-        let mut gene_index = HashMap::with_capacity(dataset.features().rows.len());
-        for row in &dataset.features().rows {
-            gene_index.insert(row.gene_name.clone(), row.gene_id as usize);
-        }
-
-        Ok(Self {
-            indptr,
-            indices,
-            data,
-            gene_index,
-        })
-    }
-}
-
-impl gene_field::ExpressionCsrView for FieldCsrAdapter {
-    fn indptr(&self) -> &[u32] {
-        &self.indptr
-    }
-
-    fn indices(&self) -> &[u32] {
-        &self.indices
-    }
-
-    fn data(&self) -> &[f32] {
-        &self.data
-    }
-
-    fn gene_index(&self) -> &HashMap<String, usize> {
-        &self.gene_index
-    }
-}
-
-/// Adapter exposing a flat bin count as a `kira_spatial_field::gene_field::SpatialDomainView`.
-#[allow(dead_code)]
-pub(crate) struct FieldDomainAdapter {
-    pub(crate) id: u64,
-    pub(crate) bins: usize,
-}
-
-impl gene_field::SpatialDomainView for FieldDomainAdapter {
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn bin_count(&self) -> usize {
-        self.bins
     }
 }
 

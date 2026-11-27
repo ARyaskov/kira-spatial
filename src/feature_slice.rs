@@ -544,7 +544,7 @@ pub(crate) fn compute_feature_slice_library_sizes(
             }
         }
         covered += 1;
-        if covered % 4096 == 0 {
+        if covered.is_multiple_of(4096) {
             eprintln!(
                 "[timing] feature_slice_libsize progress {}/{} features",
                 covered, n_features
@@ -797,7 +797,7 @@ fn parse_native_numeric_bytes_to_u32(
     n: usize,
     dataset_path: &str,
 ) -> Result<Vec<u32>, OrchestratorError> {
-    if raw.len() % n != 0 {
+    if n == 0 || !raw.len().is_multiple_of(n) {
         return Err(OrchestratorError::InvalidInputOwned(format!(
             "unexpected h5dump binary byte length for {}: bytes={} elements={}",
             dataset_path,
@@ -812,15 +812,12 @@ fn parse_native_numeric_bytes_to_u32(
             out_vals.extend(raw.iter().copied().map(u32::from));
         }
         2 => {
-            for chunk in raw.chunks_exact(2) {
-                let v = u16::from_ne_bytes([chunk[0], chunk[1]]);
-                out_vals.push(u32::from(v));
+            for &bytes in raw.as_chunks::<2>().0 {
+                out_vals.push(u32::from(u16::from_ne_bytes(bytes)));
             }
         }
         4 => {
-            for chunk in raw.chunks_exact(4) {
-                let mut b = [0_u8; 4];
-                b.copy_from_slice(chunk);
+            for &b in raw.as_chunks::<4>().0 {
                 let u = u32::from_ne_bytes(b);
                 if u <= i32::MAX as u32 {
                     out_vals.push(u);
@@ -836,9 +833,7 @@ fn parse_native_numeric_bytes_to_u32(
             }
         }
         8 => {
-            for chunk in raw.chunks_exact(8) {
-                let mut b = [0_u8; 8];
-                b.copy_from_slice(chunk);
+            for &b in raw.as_chunks::<8>().0 {
                 let u = u64::from_ne_bytes(b);
                 if u <= u32::MAX as u64 {
                     out_vals.push(u as u32);
@@ -995,18 +990,17 @@ fn read_string_dataset_any(ds: &hdf5::Dataset) -> Result<Vec<String>, Orchestrat
     if n == 0 {
         return Ok(Vec::new());
     }
-    if let Ok(raw) = ds.read_raw::<u8>() {
-        if raw.len() % n == 0 {
-            let width = raw.len() / n;
-            if width > 0 {
-                let mut out = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(width) {
-                    let end = chunk.iter().position(|&b| b == 0).unwrap_or(chunk.len());
-                    out.push(String::from_utf8_lossy(&chunk[..end]).trim().to_string());
-                }
-                return Ok(out);
-            }
+    if let Ok(raw) = ds.read_raw::<u8>()
+        && !raw.is_empty()
+        && raw.len().is_multiple_of(n)
+    {
+        let width = raw.len() / n;
+        let mut out = Vec::with_capacity(n);
+        for chunk in raw.chunks_exact(width) {
+            let end = chunk.iter().position(|&b| b == 0).unwrap_or(chunk.len());
+            out.push(String::from_utf8_lossy(&chunk[..end]).trim().to_string());
         }
+        return Ok(out);
     }
 
     Err(OrchestratorError::InvalidInputOwned(format!(
@@ -1079,13 +1073,13 @@ fn read_f32_vec(data: &[u8], off: &mut usize, n: usize) -> Result<Vec<f32>, Orch
         n.checked_mul(4)
             .ok_or(OrchestratorError::InvalidInput("cache length overflow"))?,
     )?;
-    let mut out = Vec::with_capacity(n);
-    for chunk in bytes.chunks_exact(4) {
-        let mut arr = [0_u8; 4];
-        arr.copy_from_slice(chunk);
-        out.push(f32::from_le_bytes(arr));
-    }
-    Ok(out)
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
+        .collect())
 }
 
 fn read_u32_vec(data: &[u8], off: &mut usize, n: usize) -> Result<Vec<u32>, OrchestratorError> {
@@ -1095,13 +1089,13 @@ fn read_u32_vec(data: &[u8], off: &mut usize, n: usize) -> Result<Vec<u32>, Orch
         n.checked_mul(4)
             .ok_or(OrchestratorError::InvalidInput("cache length overflow"))?,
     )?;
-    let mut out = Vec::with_capacity(n);
-    for chunk in bytes.chunks_exact(4) {
-        let mut arr = [0_u8; 4];
-        arr.copy_from_slice(chunk);
-        out.push(u32::from_le_bytes(arr));
-    }
-    Ok(out)
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect())
 }
 
 #[cfg(test)]

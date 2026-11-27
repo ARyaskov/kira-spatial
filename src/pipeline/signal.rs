@@ -127,8 +127,8 @@ pub(crate) fn compute_signal(
             Ok((0..gene_field.len())
                 .into_par_iter()
                 .map(|i| {
-                    let gx = grad.gx.values()[i] as f32;
-                    let gy = grad.gy.values()[i] as f32;
+                    let gx = grad.gx.values()[i];
+                    let gy = grad.gy.values()[i];
                     let m = (gx.mul_add(gx, gy * gy)).sqrt();
                     sanitize(m)
                 })
@@ -332,7 +332,7 @@ pub(crate) fn compute_signal(
             for (i, dst) in out.iter_mut().enumerate() {
                 let mut best = 0.0_f32;
                 for resp in &log.responses {
-                    let v = (resp.values()[i] as f32).abs();
+                    let v = resp.values()[i].abs();
                     if v > best {
                         best = v;
                     }
