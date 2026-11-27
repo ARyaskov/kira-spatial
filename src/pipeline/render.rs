@@ -1,10 +1,11 @@
 use std::time::Instant;
 
 use kira_spatial_3d::{
-    ContourMetaInput, ExportBundleOptions, FloatFmt, Mesh, Quantize, ScalarField,
-    Spatial3dMetadata, SpatialDomain, StitchOptions, TsvOptions, build_heightmap_mesh_mapped,
-    compute_ridge_metrics, extract_contours, fmt_f32, save_metadata_json, save_polylines_json,
-    save_polylines_tsv, save_ridge_metrics_json, save_ridge_metrics_tsv, stitch_contours,
+    BufferOptions, ContourMetaInput, ExportBundleOptions, FloatFmt, HeightmapOptions, Mesh,
+    Quantize, ScalarField, Spatial3dMetadata, SpatialDomain, StitchOptions, TsvOptions,
+    build_heightmap_mesh_mapped, build_heightmap_mesh_to_k3d, build_heights, compute_ridge_metrics,
+    extract_contours, fmt_f32, save_metadata_json, save_polylines_json, save_polylines_tsv,
+    save_ridge_metrics_json, save_ridge_metrics_tsv, stitch_contours,
 };
 
 use crate::cli::RunArgs;
@@ -35,29 +36,51 @@ pub(crate) fn render_outputs(
 
     let dense_field = ScalarField::new(mesh_domain, signal_dense)?;
     let t_mesh = Instant::now();
-    let mut mesh = build_heightmap_mesh_mapped(&dense_field, height_spec)?;
-    retain_observed_cells(&mut mesh, signal_dense);
-    log_timing("mesh_build", t_mesh);
-
-    let t_export = Instant::now();
-    kira_spatial_3d::export_bundle(
-        &args.out_dir,
-        Some(&mesh),
-        None,
-        None,
-        None,
-        ExportBundleOptions {
-            float: FloatFmt {
-                decimals: args.float_decimals,
+    if !args.write_obj_ply && signal_dense.iter().all(|value| value.is_finite()) {
+        let heights = build_heights(&dense_field, height_spec)?;
+        if heights.iter().any(|height| !height.is_finite()) {
+            return Err(OrchestratorError::InvalidInput(
+                "height transform overflowed",
+            ));
+        }
+        build_heightmap_mesh_to_k3d(
+            &ScalarField::new(mesh_domain, &heights)?,
+            HeightmapOptions {
+                z_scale: 1.0,
+                z_offset: 0.0,
+                compute: height_spec.compute,
             },
-            write_obj: args.write_obj_ply,
-            write_ply: args.write_obj_ply,
-            obj_normals: true,
-            ply_normals: true,
-            write_k3d: true,
-        },
-    )?;
-    log_timing("mesh_export_bundle", t_export);
+            args.out_dir.join("mesh"),
+            BufferOptions {
+                write_normals: true,
+            },
+        )?;
+        log_timing("mesh_stream_k3d", t_mesh);
+    } else {
+        let mut mesh = build_heightmap_mesh_mapped(&dense_field, height_spec)?;
+        retain_observed_cells(&mut mesh, signal_dense);
+        log_timing("mesh_build", t_mesh);
+
+        let t_export = Instant::now();
+        kira_spatial_3d::export_bundle(
+            &args.out_dir,
+            Some(&mesh),
+            None,
+            None,
+            None,
+            ExportBundleOptions {
+                float: FloatFmt {
+                    decimals: args.float_decimals,
+                },
+                write_obj: args.write_obj_ply,
+                write_ply: args.write_obj_ply,
+                obj_normals: true,
+                ply_normals: true,
+                write_k3d: true,
+            },
+        )?;
+        log_timing("mesh_export_bundle", t_export);
+    }
 
     let mut files = vec!["mesh.k3d.bin".to_owned(), "mesh.k3d.json".to_owned()];
     if args.write_obj_ply {
