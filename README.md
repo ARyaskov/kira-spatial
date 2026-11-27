@@ -39,6 +39,14 @@ cargo run --release -- run \
   --extended
 ```
 
+## Testing against sibling repositories
+
+`cargo test --locked` uses the published crates in `Cargo.lock`. With
+`kira-spatial-io`, `kira-spatial-core`, `kira-spatial-field` and
+`kira-spatial-3d` checked out next to this repository, run
+`python3 scripts/test_local_crates.py` to exercise their current sources
+without changing the published dependency lockfile.
+
 ## Initial Tumor Hypothesis Screening
 
 For an initial hypothesis about tumor biology, start with the following aggregate gene set:

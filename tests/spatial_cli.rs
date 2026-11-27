@@ -350,3 +350,110 @@ fn input_directory_selects_requested_hd_resolution_and_matrix() {
     assert!(out.join("gene.A.webp").exists());
     assert!(!invoke("filtered").status.success());
 }
+
+#[test]
+fn run_manifest_keeps_distinct_rounded_levels_and_excludes_stale_outputs() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    let out = fixture.0.join("manifest");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("polylines.level_old.json"), "{}").unwrap();
+
+    let command = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(fixture.0.join("matrix.h5"))
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            "A",
+            "--signal",
+            "raw",
+            "--normalize",
+            "none",
+            "--normalization",
+            "minmax",
+            "--extended",
+            "--float-decimals",
+            "3",
+            "--contour-levels",
+            "0.50001,0.50002",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        command.status.success(),
+        "{}",
+        String::from_utf8_lossy(&command.stderr)
+    );
+    let index: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+    assert_eq!(index["version"], "kira-spatial/run/v1");
+    assert_eq!(index["parameters"]["normalize"], "none");
+    let files: Vec<_> = index["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert!(files.iter().all(|file| out.join(file).is_file()));
+    assert!(!files.contains(&"polylines.level_old.json"));
+    let contour_files: Vec<_> = files
+        .iter()
+        .filter(|file| file.starts_with("polylines.level_") && file.ends_with(".json"))
+        .collect();
+    assert_eq!(contour_files.len(), 2);
+    assert_ne!(contour_files[0], contour_files[1]);
+}
+
+#[test]
+#[ignore = "requires the current sibling core and io revisions"]
+fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
+    let _fixture_lock = HDF5_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    fs::write(
+        fixture.0.join("spatial/tissue_positions.csv"),
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n\
+         b1,1,0,0,10,10\nb2,1,0,2,10,20\nb3,1,1,1,19,15\nb4,1,1,3,19,25\n\
+         background,0,2,0,28,10\n",
+    )
+    .unwrap();
+    let out = fixture.0.join("hex");
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(fixture.0.join("matrix.h5"))
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            "A,B",
+            "--signal",
+            "raw",
+            "--normalize",
+            "none",
+            "--spatial-stats",
+            "--colocalize",
+            "A,B",
+            "--stats-permutations",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stats: Value =
+        serde_json::from_slice(&fs::read(out.join("spatial_stats.json")).unwrap()).unwrap();
+    let coloc: Value =
+        serde_json::from_slice(&fs::read(out.join("colocalize.json")).unwrap()).unwrap();
+    assert_eq!(stats["neighbor_mode"], "visium_hex");
+    assert_eq!(stats["weight_sum"], 10.0);
+    assert!((stats["global_moran_i"].as_f64().unwrap() + 0.6).abs() < 1e-8);
+    assert!((coloc["global_bivariate_moran_r"].as_f64().unwrap() + 0.6).abs() < 1e-8);
+    assert!(coloc["global_p_value"].is_null());
+}

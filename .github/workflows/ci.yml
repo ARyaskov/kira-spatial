@@ -58,3 +58,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
       - run: cargo check
+
+  local-crates:
+    name: Test with sibling crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kira-spatial
+      - uses: actions/checkout@v4
+        with:
+          repository: ARyaskov/kira-spatial-core
+          path: kira-spatial-core
+      - uses: actions/checkout@v4
+        with:
+          repository: ARyaskov/kira-spatial-field
+          path: kira-spatial-field
+      - uses: actions/checkout@v4
+        with:
+          repository: ARyaskov/kira-spatial-io
+          path: kira-spatial-io
+      - uses: actions/checkout@v4
+        with:
+          repository: ARyaskov/kira-spatial-3d
+          path: kira-spatial-3d
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+      - run: python3 kira-spatial/scripts/test_local_crates.py
