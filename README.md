@@ -56,20 +56,15 @@ cargo run --release -- run \
   --extended
 ```
 
-## Testing against sibling repositories
+## Building and testing
 
-`cargo test --locked` uses the published crates in `Cargo.lock`. With
-`kira-spatial-io`, `kira-spatial-core`, `kira-spatial-field` and
-`kira-spatial-3d` checked out next to this repository, run
-`python3 scripts/test_local_crates.py` to exercise their current sources
-without changing the published dependency lockfile. Run the CLI from those
-same sources with `python3 scripts/test_local_crates.py --run run --help`.
-Use this build for classic Visium hex statistics until the sibling crate
-revisions are available through the registry lockfile.
+The regular Cargo build uses the pinned first-party library sources under
+vendor/. It includes classic Visium statistics and all Moran inference modes.
+The optional adjacent-checkout runner can test newer library worktrees and
+records their Git revisions in the same run manifest.
+
 Use `--stats-scope global` for global permutation tests only, `local` for
-local tests only, or `observed` to skip permutations. The separate scopes
-and observed bivariate Moran use the sibling build. Available inference
-images are listed in `run.json`. Getis–Ord uses its analytical test.
+local tests only, or `observed` to skip permutations. Available inference images are listed in `run.json`. Getis–Ord uses its analytical test.
 
 The run manifest records analysis_input_digest, a BLAKE3 digest of the
 coordinates, observation mask, selected values and any library totals

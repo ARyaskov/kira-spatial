@@ -177,7 +177,7 @@ fn cached_binary_preserves_analysis_output() {
         let libraries = manifest["build"]["libraries"].as_array().unwrap();
         assert_eq!(libraries.len(), 4);
         for lib in libraries {
-            if manifest["build"]["mode"] == "adjacent-checkouts" {
+            if lib["source"].is_null() {
                 assert_eq!(lib["revision"]["git_revision"].as_str().unwrap().len(), 40);
                 assert_eq!(lib["revision"]["source_sha256"].as_str().unwrap().len(), 64);
             } else {
@@ -523,7 +523,6 @@ fn run_manifest_keeps_distinct_rounded_levels_and_excludes_stale_outputs() {
 }
 
 #[test]
-#[ignore = "requires the current sibling core and io revisions"]
 fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     let _fixture_lock = HDF5_FIXTURE
         .lock()

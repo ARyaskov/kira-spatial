@@ -61,24 +61,25 @@ def main() -> None:
             shutil.copyfile(root / name, workspace / name)
         for name in ["src", "tests"]:
             shutil.copytree(root / name, workspace / name)
-        config = workspace / "local-crates.toml"
-        patches = "\n".join(
-            f"{name} = {{ path = {json.dumps(str(path))} }}" for name, path in siblings.items()
-        )
-        config.write_text(f"[patch.crates-io]\n{patches}\n", encoding="utf-8")
+        (workspace / "vendor").mkdir()
+        shutil.copyfile(root / "vendor" / "revisions.json", workspace / "vendor" / "revisions.json")
+        manifest = workspace / "Cargo.toml"
+        contents = manifest.read_text(encoding="utf-8")
+        for name, path in siblings.items():
+            contents = contents.replace(json.dumps(f"vendor/{name}"), json.dumps(str(path)))
+        manifest.write_text(contents, encoding="utf-8")
 
         environment = os.environ.copy()
-        environment["KIRA_SPATIAL_LOCAL_CRATES"] = "1"
         environment["KIRA_SPATIAL_LIBRARY_REVISIONS"] = json.dumps(revisions, sort_keys=True)
         environment.setdefault("CARGO_TARGET_DIR", str(root / "target" / "local-crates"))
         cargo = ["cargo", "+1.100.0"]
-        options = ["--config", str(config), "--manifest-path", str(workspace / "Cargo.toml")]
+        options = ["--manifest-path", str(manifest)]
         if args.offline:
             options.append("--offline")
 
         # Resolve relative inputs and outputs from the caller's directory.
         if args.run is None:
-            command = [*cargo, "test", *options, "--", "--include-ignored"]
+            command = [*cargo, "test", *options]
             result = subprocess.run(command, cwd=workspace, env=environment)
         else:
             command = [*cargo, "update", "--workspace", *options]

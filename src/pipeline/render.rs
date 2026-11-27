@@ -55,9 +55,7 @@ pub(crate) fn render_outputs(
 
     let dense_field = ScalarField::new(mesh_domain, signal_dense)?;
     let t_mesh = Instant::now();
-    let stream_masked = cfg!(kira_spatial_local_crates);
-    if !args.write_obj_ply && (stream_masked || signal_dense.iter().all(|value| value.is_finite()))
-    {
+    if !args.write_obj_ply {
         let mut heights = build_heights(&dense_field, height_spec)?;
         for (height, &signal) in heights.iter_mut().zip(signal_dense) {
             if !signal.is_finite() {
@@ -82,8 +80,7 @@ pub(crate) fn render_outputs(
         )?;
         log_timing("mesh_stream_k3d", t_mesh);
     } else {
-        let mut mesh = build_heightmap_mesh_mapped(&dense_field, height_spec)?;
-        retain_observed_cells(&mut mesh, signal_dense);
+        let mesh = build_heightmap_mesh_mapped(&dense_field, height_spec)?;
         log_timing("mesh_build", t_mesh);
 
         let t_export = Instant::now();
@@ -195,25 +192,6 @@ fn export_contours(
     }
 
     Ok(files)
-}
-
-fn retain_observed_cells(mesh: &mut Mesh, signal: &[f32]) {
-    if signal.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    // Heightmap cells consist of two consecutive triangles. Keep both only
-    // when all four source samples exist, matching marching squares.
-    let mut retained = 0;
-    for start in (0..mesh.indices.len()).step_by(6) {
-        if mesh.indices[start..start + 6]
-            .iter()
-            .all(|&vertex| signal[vertex as usize].is_finite())
-        {
-            mesh.indices.copy_within(start..start + 6, retained);
-            retained += 6;
-        }
-    }
-    mesh.indices.truncate(retained);
 }
 
 fn resolve_contour_levels(raw: &str, normalized: &[f32]) -> Result<Vec<f32>, OrchestratorError> {
