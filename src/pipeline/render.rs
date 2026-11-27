@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::BufWriter;
 use std::time::Instant;
 
 use kira_spatial_3d::{
@@ -8,7 +6,6 @@ use kira_spatial_3d::{
     compute_ridge_metrics, extract_contours, fmt_f32, save_metadata_json, save_polylines_json,
     save_polylines_tsv, save_ridge_metrics_json, save_ridge_metrics_tsv, stitch_contours,
 };
-use serde::Serialize;
 
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
@@ -18,18 +15,12 @@ use crate::pipeline::signal::{
     build_height_spec, median_or_default, normalize_for_contours, percentile_from_sorted,
 };
 
-#[derive(Serialize)]
-struct ContourIndex {
-    version: &'static str,
-    files: Vec<String>,
-}
-
 pub(crate) fn render_outputs(
     args: &RunArgs,
     grid: &GridMapping,
     signal_dense: &[f32],
     contour_levels: &[f32],
-) -> Result<(), OrchestratorError> {
+) -> Result<Vec<String>, OrchestratorError> {
     let t_total = Instant::now();
     let mesh_domain = SpatialDomain::new(
         grid.nx,
@@ -68,6 +59,10 @@ pub(crate) fn render_outputs(
     )?;
     log_timing("mesh_export_bundle", t_export);
 
+    let mut files = vec!["mesh.k3d.bin".to_owned(), "mesh.k3d.json".to_owned()];
+    if args.write_obj_ply {
+        files.extend(["surface.obj".to_owned(), "surface.ply".to_owned()]);
+    }
     let contour_enabled = !args.no_contours && !contour_levels.is_empty();
     if contour_enabled {
         let t_contours = Instant::now();
@@ -78,8 +73,7 @@ pub(crate) fn render_outputs(
             decimals: args.float_decimals,
         };
 
-        let mut files = Vec::<String>::new();
-        for set in multi.contours {
+        for (ordinal, set) in multi.contours.into_iter().enumerate() {
             let mut poly = stitch_contours(
                 &set,
                 StitchOptions {
@@ -94,11 +88,12 @@ pub(crate) fn render_outputs(
                 line.level = surface_z;
             }
 
-            let level_tag = fmt_f32(set.level, float_fmt);
+            let label = fmt_f32(set.level, float_fmt);
+            let level_tag = format!("{ordinal:04}-{label}");
             let poly_json = format!("polylines.level_{level_tag}.json");
             let poly_tsv = format!("polylines.level_{level_tag}.tsv");
-            let metrics_json = format!("ridge_metrics.level_{level_tag}.json");
-            let metrics_tsv = format!("ridge_metrics.level_{level_tag}.tsv");
+            let metrics_json = format!("contour_metrics.level_{level_tag}.json");
+            let metrics_tsv = format!("contour_metrics.level_{level_tag}.tsv");
 
             save_polylines_json(&poly, args.out_dir.join(&poly_json))?;
             save_polylines_tsv(
@@ -119,14 +114,6 @@ pub(crate) fn render_outputs(
             files.push(metrics_tsv);
         }
 
-        if contour_levels.len() > 1 {
-            let index = ContourIndex {
-                version: "kira-spatial/index/v1",
-                files,
-            };
-            let index_file = File::create(args.out_dir.join("index.json"))?;
-            serde_json::to_writer(BufWriter::new(index_file), &index)?;
-        }
         log_timing("contour_pipeline", t_contours);
     }
 
@@ -139,8 +126,9 @@ pub(crate) fn render_outputs(
     let metadata = Spatial3dMetadata::from_specs(mesh_domain, height_spec, contour_meta);
     save_metadata_json(&metadata, args.out_dir.join("metadata.json"))?;
 
+    files.push("metadata.json".to_owned());
     log_timing("render_outputs_total", t_total);
-    Ok(())
+    Ok(files)
 }
 
 fn retain_observed_cells(mesh: &mut Mesh, signal: &[f32]) {

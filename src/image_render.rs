@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -16,13 +17,15 @@ pub(crate) fn write_per_gene_signal_webps(
     args: &RunArgs,
     grid: &GridMapping,
     per_gene_signal_dense: &[(String, Vec<f32>)],
-) -> Result<(), OrchestratorError> {
+) -> Result<Vec<String>, OrchestratorError> {
     let width = u32::try_from(grid.nx)
         .map_err(|_| OrchestratorError::InvalidInput("image width does not fit u32"))?;
     let height = u32::try_from(grid.ny)
         .map_err(|_| OrchestratorError::InvalidInput("image height does not fit u32"))?;
     let height_spec = build_height_spec(args)?;
 
+    let mut names = HashSet::with_capacity(per_gene_signal_dense.len());
+    let mut files = Vec::with_capacity(per_gene_signal_dense.len());
     for (gene, signal_dense) in per_gene_signal_dense {
         if signal_dense.len() != grid.nx * grid.ny {
             return Err(OrchestratorError::InvalidInput(
@@ -198,12 +201,17 @@ pub(crate) fn write_per_gene_signal_webps(
             }
         }
 
-        let path = args
-            .out_dir
-            .join(format!("gene.{}.webp", sanitize_gene_filename(gene)));
-        save_lossless_webp(&path, &rgb, width, height)?;
+        let stem = sanitize_gene_filename(gene);
+        let mut file = format!("gene.{stem}.webp");
+        let mut suffix = 2;
+        while !names.insert(file.clone()) {
+            file = format!("gene.{stem}.{suffix}.webp");
+            suffix += 1;
+        }
+        save_lossless_webp(&args.out_dir.join(&file), &rgb, width, height)?;
+        files.push(file);
     }
-    Ok(())
+    Ok(files)
 }
 
 fn save_lossless_webp(

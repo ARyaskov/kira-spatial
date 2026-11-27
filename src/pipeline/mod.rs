@@ -1,5 +1,6 @@
 mod grid;
 mod load;
+mod manifest;
 mod normalize;
 mod render;
 mod signal;
@@ -54,7 +55,9 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     create_dir_all(&args.out_dir)?;
 
     let t_load_signal = Instant::now();
-    let loaded = match crate::input::open(&args)? {
+    let input = crate::input::open(&args)?;
+    let source = manifest::describe_input(&args.input, &input);
+    let loaded = match input {
         Input::FeatureSlice(input) => compute_signal_dense_from_feature_slice(&args, &input)?,
         Input::Matrix(dataset) => compute_signal_dense_from_dataset(&args, &dataset)?,
     };
@@ -69,37 +72,60 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     log_timing("load+signal", t_load_signal);
 
     let t_webp = Instant::now();
-    write_per_gene_signal_webps(&args, &grid, &per_gene_signal_dense)?;
+    let mut files = write_per_gene_signal_webps(&args, &grid, &per_gene_signal_dense)?;
     log_timing("per_gene_webps", t_webp);
 
     if let Some(stats) = &stats {
         let t_stats = Instant::now();
         crate::image_render::write_spatial_stats_outputs(&args, stats)?;
+        files.extend(
+            [
+                "spatial_stats.json",
+                "spatial.local_moran_z.webp",
+                "spatial.getis_gstar_z.webp",
+                "spatial.getis_hotspots.webp",
+                "spatial.local_moran_clusters.webp",
+            ]
+            .map(str::to_owned),
+        );
         log_timing("spatial_stats_outputs", t_stats);
     }
     if let Some(domains) = &domains {
         let t_dom = Instant::now();
         crate::image_render::write_domains_outputs(&args, domains)?;
+        files.extend(["domains.json", "domains.webp"].map(str::to_owned));
         log_timing("domains_outputs", t_dom);
     }
     if let Some(coloc) = &coloc {
         let t_col = Instant::now();
         crate::image_render::write_colocalize_outputs(&args, coloc)?;
+        files.extend(
+            [
+                "colocalize.json",
+                "colocalize.local_z.webp",
+                "colocalize.significant.webp",
+            ]
+            .map(str::to_owned),
+        );
         log_timing("colocalize_outputs", t_col);
     }
 
-    if !args.extended {
-        log_timing("run_pipeline_total", t_total);
-        return Ok(());
+    let mut contour_levels = Vec::new();
+    if args.extended {
+        contour_levels = resolve_contour_levels(&args, &per_gene_signal_dense)?;
+        files.extend(render_outputs(
+            &args,
+            &grid,
+            &signal_dense,
+            &contour_levels,
+        )?);
     }
-
-    let contour_levels = resolve_contour_levels(&args, &per_gene_signal_dense)?;
-
-    let t_render = Instant::now();
-    let out = render_outputs(&args, &grid, &signal_dense, &contour_levels);
-    log_timing("render_outputs", t_render);
+    if args.no_contours {
+        contour_levels.clear();
+    }
+    manifest::write_run(&args, &grid, source, &contour_levels, &files)?;
     log_timing("run_pipeline_total", t_total);
-    out
+    Ok(())
 }
 
 pub(crate) fn log_timing(label: &str, start: Instant) {
