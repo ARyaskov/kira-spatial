@@ -35,3 +35,4 @@ kira-spatial-io = { version = "0.2.1", features = ["parquet"] }
 kira-spatial-field = "0.2.1"
 kira-spatial-core = "0.2.1"
 kira-spatial-3d = "0.2"
+tempfile = "3"

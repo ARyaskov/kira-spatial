@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -49,6 +49,8 @@ pub(crate) fn describe_input(requested: &Path, input: &Input) -> Value {
 }
 
 pub(crate) fn write_run(
+    destination: &Path,
+    artifact_dir: &str,
     args: &RunArgs,
     grid: &GridMapping,
     source: Value,
@@ -56,7 +58,7 @@ pub(crate) fn write_run(
     files: &[String],
 ) -> Result<(), OrchestratorError> {
     let report = json!({
-        "version": "kira-spatial/run/v1",
+        "version": "kira-spatial/run/v2",
         "producer_version": env!("CARGO_PKG_VERSION"),
         "input": source,
         "parameters": args,
@@ -68,26 +70,17 @@ pub(crate) fn write_run(
             "units": if grid.physical_scale { "micrometer" } else { "grid-index" },
         },
         "contour_levels": contour_levels,
+        "artifact_dir": artifact_dir,
         "files": files,
     });
-    let temporary = args
-        .out_dir
-        .join(format!(".run.{}.tmp", std::process::id()));
-    let file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let result = (|| -> Result<(), OrchestratorError> {
-        let mut writer = BufWriter::new(file);
+    let mut file = tempfile::NamedTempFile::new_in(destination)?;
+    {
+        let mut writer = BufWriter::new(file.as_file_mut());
         serde_json::to_writer_pretty(&mut writer, &report)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
-        drop(writer);
-        fs::rename(&temporary, args.out_dir.join("run.json"))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
     }
-    result
+    file.persist(destination.join("run.json"))
+        .map_err(|error| error.error)?;
+    Ok(())
 }

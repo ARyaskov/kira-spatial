@@ -19,7 +19,7 @@ use render::{render_outputs, resolve_contour_levels};
 pub(crate) use grid::GridMapping;
 pub(crate) use signal::{build_height_spec, normalize_for_contours, percentile_from_sorted};
 
-pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
+pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
     let t_total = Instant::now();
     if args.genes.is_empty() {
         return Err(OrchestratorError::InvalidInput(
@@ -52,7 +52,11 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
         ));
     }
 
-    create_dir_all(&args.out_dir)?;
+    let destination = args.out_dir.clone();
+    let runs = destination.join("runs");
+    create_dir_all(&runs)?;
+    let generation = tempfile::Builder::new().prefix("run-").tempdir_in(&runs)?;
+    args.out_dir = generation.path().to_owned();
 
     let t_load_signal = Instant::now();
     let input = crate::input::open(&args)?;
@@ -113,7 +117,23 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     if args.no_contours {
         contour_levels.clear();
     }
-    manifest::write_run(&args, &grid, source, &contour_levels, &files)?;
+    let artifact_dir = format!(
+        "runs/{}",
+        args.out_dir
+            .file_name()
+            .expect("generation name")
+            .to_string_lossy()
+    );
+    manifest::write_run(
+        &destination,
+        &artifact_dir,
+        &args,
+        &grid,
+        source,
+        &contour_levels,
+        &files,
+    )?;
+    let _ = generation.keep();
     log_timing("run_pipeline_total", t_total);
     Ok(())
 }

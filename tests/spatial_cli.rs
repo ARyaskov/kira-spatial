@@ -86,6 +86,11 @@ fn write_checkerboard_matrix(root: &Path) {
     .unwrap();
 }
 
+fn artifact(out: &Path, name: &str) -> PathBuf {
+    let index: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+    out.join(index["artifact_dir"].as_str().unwrap()).join(name)
+}
+
 #[test]
 fn matrix_run_writes_gene_maps_and_panel_statistics() {
     let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
@@ -123,18 +128,19 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stats: Value =
-        serde_json::from_slice(&fs::read(out_dir.join("spatial_stats.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(artifact(&out_dir, "spatial_stats.json")).unwrap())
+            .unwrap();
     assert_eq!(stats["n_valid"], 4);
     assert_eq!(stats["weight_sum"], 8.0);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
     let coloc: Value =
-        serde_json::from_slice(&fs::read(out_dir.join("colocalize.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(artifact(&out_dir, "colocalize.json")).unwrap()).unwrap();
     assert_eq!(coloc["neighbor_mode"], "euclidean_disk");
     assert_eq!(coloc["weight_sum"], 12.0);
     assert_eq!(coloc["weight_transform"], "binary");
     assert!((coloc["global_bivariate_moran_r"].as_f64().unwrap() + 1.0 / 3.0).abs() < 1e-8);
     for name in ["gene.A.webp", "gene.B.webp"] {
-        let map = image::open(out_dir.join(name)).unwrap();
+        let map = image::open(artifact(&out_dir, name)).unwrap();
         assert_eq!((map.width(), map.height()), (2, 2));
     }
 }
@@ -165,7 +171,7 @@ fn cached_binary_preserves_analysis_output() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        fs::read(out.join("gene.A.webp")).unwrap()
+        fs::read(artifact(&out, "gene.A.webp")).unwrap()
     };
     assert_eq!(run(&matrix, "direct"), run(&binary, "cached"));
 }
@@ -254,8 +260,8 @@ fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(out_dir.join("gene.id_zero.webp").is_file());
-        fs::read(out_dir.join("spatial_stats.json")).unwrap()
+        assert!(artifact(&out_dir, "gene.id_zero.webp").is_file());
+        fs::read(artifact(&out_dir, "spatial_stats.json")).unwrap()
     };
     let fresh = run("fresh");
     fs::write(
@@ -308,9 +314,9 @@ fn mesh_and_contours_share_observation_mask_and_height_mapping() {
             String::from_utf8_lossy(&command.stderr)
         );
         let mesh: Value =
-            serde_json::from_slice(&fs::read(out.join("mesh.k3d.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(artifact(&out, "mesh.k3d.json")).unwrap()).unwrap();
         assert_eq!(mesh["index_count"], expected_indices);
-        let contour = fs::read_dir(&out)
+        let contour = fs::read_dir(artifact(&out, ""))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| {
@@ -378,7 +384,7 @@ fn input_directory_selects_requested_hd_resolution_and_matrix() {
         "{}",
         String::from_utf8_lossy(&raw.stderr)
     );
-    assert!(out.join("gene.A.webp").exists());
+    assert!(artifact(&out, "gene.A.webp").exists());
     assert!(!invoke("filtered").status.success());
 }
 
@@ -419,7 +425,7 @@ fn run_manifest_keeps_distinct_rounded_levels_and_excludes_stale_outputs() {
         String::from_utf8_lossy(&command.stderr)
     );
     let index: Value = serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
-    assert_eq!(index["version"], "kira-spatial/run/v1");
+    assert_eq!(index["version"], "kira-spatial/run/v2");
     assert_eq!(index["parameters"]["normalize"], "none");
     let files: Vec<_> = index["files"]
         .as_array()
@@ -427,7 +433,7 @@ fn run_manifest_keeps_distinct_rounded_levels_and_excludes_stale_outputs() {
         .iter()
         .map(|item| item.as_str().unwrap())
         .collect();
-    assert!(files.iter().all(|file| out.join(file).is_file()));
+    assert!(files.iter().all(|file| artifact(&out, file).is_file()));
     assert!(!files.contains(&"polylines.level_old.json"));
     let contour_files: Vec<_> = files
         .iter()
@@ -435,6 +441,30 @@ fn run_manifest_keeps_distinct_rounded_levels_and_excludes_stale_outputs() {
         .collect();
     assert_eq!(contour_files.len(), 2);
     assert_ne!(contour_files[0], contour_files[1]);
+    let previous = fs::read(out.join("run.json")).unwrap();
+    let original_artifact = artifact(&out, "gene.A.webp");
+    let original_bytes = fs::read(&original_artifact).unwrap();
+    let failed = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(fixture.0.join("matrix.h5"))
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            "A",
+            "--signal",
+            "raw",
+            "--extended",
+            "--contour-levels",
+            "invalid",
+        ])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("invalid contour level"));
+    assert_eq!(fs::read(out.join("run.json")).unwrap(), previous);
+    assert_eq!(fs::read(original_artifact).unwrap(), original_bytes);
+    assert_eq!(fs::read_dir(out.join("runs")).unwrap().count(), 1);
 }
 
 #[test]
@@ -492,9 +522,9 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     };
     let out = run("observed", "0");
     let stats: Value =
-        serde_json::from_slice(&fs::read(out.join("spatial_stats.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(artifact(&out, "spatial_stats.json")).unwrap()).unwrap();
     let coloc: Value =
-        serde_json::from_slice(&fs::read(out.join("colocalize.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(artifact(&out, "colocalize.json")).unwrap()).unwrap();
     assert_eq!(stats["neighbor_mode"], "visium_hex");
     assert_eq!(stats["weight_sum"], 10.0);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 0.6).abs() < 1e-8);
@@ -502,18 +532,19 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     assert!(stats["global_moran_p_value"].is_null());
     assert!(stats["global_moran_z_score"].is_null());
     assert!(coloc["global_p_value"].is_null());
-    assert!(!out.join("colocalize.local_z.webp").exists());
-    assert!(!out.join("spatial.local_moran_clusters.webp").exists());
-    assert!(out.join("spatial.getis_hotspots.webp").exists());
+    assert!(!artifact(&out, "colocalize.local_z.webp").exists());
+    assert!(!artifact(&out, "spatial.local_moran_clusters.webp").exists());
+    assert!(artifact(&out, "spatial.getis_hotspots.webp").exists());
 
     let metadata: Value =
-        serde_json::from_slice(&fs::read(out.join("metadata.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(artifact(&out, "metadata.json")).unwrap()).unwrap();
     assert_eq!(metadata["vertex_count"], 4);
     assert_eq!(metadata["triangle_count"], 2);
     assert_eq!(metadata["xy_units"], "full-resolution-pixel");
-    let polylines: Value =
-        serde_json::from_slice(&fs::read(out.join("polylines.level_0000-0.500000.json")).unwrap())
-            .unwrap();
+    let polylines: Value = serde_json::from_slice(
+        &fs::read(artifact(&out, "polylines.level_0000-0.500000.json")).unwrap(),
+    )
+    .unwrap();
     let points: Vec<_> = polylines["polylines"]
         .as_array()
         .unwrap()
@@ -531,7 +562,7 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     for (scope, has_global) in [("global", true), ("local", false)] {
         let out = run(scope, "19");
         let coloc: Value =
-            serde_json::from_slice(&fs::read(out.join("colocalize.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(artifact(&out, "colocalize.json")).unwrap()).unwrap();
         assert_eq!(coloc["global_p_value"].is_number(), has_global);
         assert_eq!(coloc["global_bivariate_moran_r"], -0.6);
         let manifest: Value =

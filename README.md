@@ -20,7 +20,11 @@ cargo run --release -- run \
 
 Outputs are deterministic for identical inputs and options.
 
-By default the command generates per-gene images and `run.json`. The
+By default the command generates per-gene images and a run manifest.
+The manifest points to an immutable generation under runs/ through
+artifact_dir. Resolve each entry of files relative to that directory.
+A successful run replaces run.json atomically. Previous generations
+remain available for readers that already opened their manifest. The
 `--input` option also accepts Space Ranger output directories and v2
 `.kira-spatial.bin` files produced by `kira-spatial-io`.
 
