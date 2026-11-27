@@ -537,7 +537,7 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
 pub(crate) fn write_spatial_stats_outputs(
     args: &RunArgs,
     stats: &SpatialStatsArtifacts,
-) -> Result<(), OrchestratorError> {
+) -> Result<Vec<&'static str>, OrchestratorError> {
     let width = u32::try_from(stats.nx)
         .map_err(|_| OrchestratorError::InvalidInput("stats image width does not fit u32"))?;
     let height = u32::try_from(stats.ny)
@@ -545,14 +545,6 @@ pub(crate) fn write_spatial_stats_outputs(
 
     let json = serde_json::to_string_pretty(&stats.global)?;
     std::fs::write(args.out_dir.join("spatial_stats.json"), json)?;
-
-    let z_moran = render_diverging(&stats.local_moran_z, stats.nx, stats.ny);
-    save_lossless_webp(
-        &args.out_dir.join("spatial.local_moran_z.webp"),
-        &z_moran,
-        width,
-        height,
-    )?;
 
     let z_getis = render_diverging(&stats.getis_z, stats.nx, stats.ny);
     save_lossless_webp(
@@ -571,20 +563,34 @@ pub(crate) fn write_spatial_stats_outputs(
         height,
     )?;
 
-    // Significant local Moran clusters (BH-q < 0.05).
-    let moran_sig = render_significant(
-        &stats.local_moran_z,
-        &stats.local_moran_q,
-        stats.nx,
-        stats.ny,
-        0.05,
-    );
-    save_lossless_webp(
-        &args.out_dir.join("spatial.local_moran_clusters.webp"),
-        &moran_sig,
-        width,
-        height,
-    )?;
+    let mut files = vec![
+        "spatial_stats.json",
+        "spatial.getis_gstar_z.webp",
+        "spatial.getis_hotspots.webp",
+    ];
+    if let Some(local) = &stats.local_moran {
+        let z_moran = render_diverging(&local.z, stats.nx, stats.ny);
+        save_lossless_webp(
+            &args.out_dir.join("spatial.local_moran_z.webp"),
+            &z_moran,
+            width,
+            height,
+        )?;
+
+        // Significant local Moran clusters (BH-q < 0.05).
+        let moran_sig = render_significant(&local.z, &local.q, stats.nx, stats.ny, 0.05);
+        save_lossless_webp(
+            &args.out_dir.join("spatial.local_moran_clusters.webp"),
+            &moran_sig,
+            width,
+            height,
+        )?;
+
+        files.extend([
+            "spatial.local_moran_z.webp",
+            "spatial.local_moran_clusters.webp",
+        ]);
+    }
 
     let inference = match (
         stats.global.global_moran_p_value,
@@ -599,7 +605,7 @@ pub(crate) fn write_spatial_stats_outputs(
         stats.global.global_geary_c,
         stats.global.n_local_significant_q05,
     );
-    Ok(())
+    Ok(files)
 }
 
 pub(crate) fn write_domains_outputs(
@@ -630,7 +636,7 @@ pub(crate) fn write_domains_outputs(
 pub(crate) fn write_colocalize_outputs(
     args: &RunArgs,
     coloc: &ColocalizeArtifacts,
-) -> Result<(), OrchestratorError> {
+) -> Result<Vec<&'static str>, OrchestratorError> {
     let width = u32::try_from(coloc.nx)
         .map_err(|_| OrchestratorError::InvalidInput("coloc image width does not fit u32"))?;
     let height = u32::try_from(coloc.ny)
@@ -639,23 +645,28 @@ pub(crate) fn write_colocalize_outputs(
     let json = serde_json::to_string_pretty(&coloc.summary)?;
     std::fs::write(args.out_dir.join("colocalize.json"), json)?;
 
-    // Local bivariate-Moran z (red = local co-clustering, blue = local segregation).
-    let z = render_diverging(&coloc.local_z, coloc.nx, coloc.ny);
-    save_lossless_webp(
-        &args.out_dir.join("colocalize.local_z.webp"),
-        &z,
-        width,
-        height,
-    )?;
+    let mut files = vec!["colocalize.json"];
+    if let Some(local) = &coloc.local {
+        // Local bivariate-Moran z (red = local co-clustering, blue = local segregation).
+        let z = render_diverging(&local.z, coloc.nx, coloc.ny);
+        save_lossless_webp(
+            &args.out_dir.join("colocalize.local_z.webp"),
+            &z,
+            width,
+            height,
+        )?;
 
-    // Significant local deviation from the permutation null (BH-q < 0.05).
-    let sig = render_significant(&coloc.local_z, &coloc.local_q, coloc.nx, coloc.ny, 0.05);
-    save_lossless_webp(
-        &args.out_dir.join("colocalize.significant.webp"),
-        &sig,
-        width,
-        height,
-    )?;
+        // Significant local deviation from the permutation null (BH-q < 0.05).
+        let sig = render_significant(&local.z, &local.q, coloc.nx, coloc.ny, 0.05);
+        save_lossless_webp(
+            &args.out_dir.join("colocalize.significant.webp"),
+            &sig,
+            width,
+            height,
+        )?;
+
+        files.extend(["colocalize.local_z.webp", "colocalize.significant.webp"]);
+    }
 
     let inference = match (coloc.summary.global_p_value, coloc.summary.global_z_score) {
         (Some(p), Some(z)) => format!("p = {p:.4}, z = {z:.3}"),
@@ -668,7 +679,7 @@ pub(crate) fn write_colocalize_outputs(
         coloc.summary.global_bivariate_moran_r,
         coloc.summary.n_local_significant_q05,
     );
-    Ok(())
+    Ok(files)
 }
 
 /// Symmetric blue–white–red diverging colormap of a z-score field. Cells that

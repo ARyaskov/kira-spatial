@@ -49,6 +49,10 @@ without changing the published dependency lockfile. Run the CLI from those
 same sources with `python3 scripts/test_local_crates.py --run run --help`.
 Use this build for classic Visium hex statistics until the sibling crate
 revisions are available through the registry lockfile.
+Use `--stats-scope global` for global permutation tests only, `local` for
+local tests only, or `observed` to skip permutations. The separate scopes
+and observed bivariate Moran use the sibling build. Available inference
+images are listed in `run.json`. Getis–Ord uses its analytical test.
 
 ## Initial Tumor Hypothesis Screening
 

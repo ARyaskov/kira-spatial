@@ -7,7 +7,7 @@
 use kira_spatial_core as kcore;
 use serde::Serialize;
 
-use crate::cli::RunArgs;
+use crate::cli::{RunArgs, StatsScope};
 use crate::error::OrchestratorError;
 use crate::pipeline::grid::{AnalysisIndex, GridMapping, Lattice, hex_neighbors};
 
@@ -21,6 +21,7 @@ pub(crate) struct SpatialStatsGlobal {
     pub n_valid: u32,
     pub weight_sum: f64,
     pub permutations: u32,
+    pub inference_scope: StatsScope,
     pub seed: u64,
     pub neighbor_mode: &'static str,
     pub n_local_significant_q05: u32,
@@ -32,8 +33,7 @@ pub(crate) struct SpatialStatsArtifacts {
     pub global: SpatialStatsGlobal,
     pub nx: usize,
     pub ny: usize,
-    pub local_moran_z: Vec<f32>,
-    pub local_moran_q: Vec<f32>,
+    pub local_moran: Option<LocalInferenceMaps>,
     pub getis_z: Vec<f32>,
     pub getis_q: Vec<f32>,
 }
@@ -67,6 +67,7 @@ pub(crate) struct ColocalizeSummary {
     pub n_valid: u32,
     pub weight_sum: f64,
     pub permutations: u32,
+    pub inference_scope: StatsScope,
     pub seed: u64,
     pub neighbor_mode: &'static str,
     pub neighbor_radius: u32,
@@ -82,10 +83,24 @@ pub(crate) struct ColocalizeArtifacts {
     pub summary: ColocalizeSummary,
     pub nx: usize,
     pub ny: usize,
-    /// Dense local deviation from the conditional permutation null.
-    pub local_z: Vec<f32>,
-    /// Dense local BH-FDR q-value.
-    pub local_q: Vec<f32>,
+    pub local: Option<LocalInferenceMaps>,
+}
+
+pub(crate) struct LocalInferenceMaps {
+    pub z: Vec<f32>,
+    pub q: Vec<f32>,
+}
+
+#[cfg(kira_spatial_local_crates)]
+impl From<StatsScope> for kcore::MoranPermutationScope {
+    fn from(scope: StatsScope) -> Self {
+        match scope {
+            StatsScope::Both => Self::Both,
+            StatsScope::Global => Self::Global,
+            StatsScope::Local => Self::Local,
+            StatsScope::Observed => Self::Observed,
+        }
+    }
 }
 
 pub(crate) type AnalysisArtifacts = (
@@ -108,6 +123,15 @@ pub(crate) fn build_extras(
         return Ok((None, None, None));
     }
 
+    #[cfg(not(kira_spatial_local_crates))]
+    if matches!(args.stats_scope, StatsScope::Global | StatsScope::Local)
+        || (args.colocalize.is_some()
+            && (args.stats_scope == StatsScope::Observed || args.stats_permutations == 0))
+    {
+        return Err(OrchestratorError::InvalidInput(
+            "this Moran inference mode requires the current sibling crates; run via scripts/test_local_crates.py --run",
+        ));
+    }
     let index = &analysis
         .ok_or(OrchestratorError::InvalidInput(
             "spatial analyses require a grid index",
@@ -215,21 +239,29 @@ fn compute_colocalize(
     let fa = kcore::Field::new(core_domain, va.to_vec())?;
     let fb = kcore::Field::new(core_domain, vb.to_vec())?;
     let cfg = statistics_config(grid.lattice, args.neighbor_radius.max(1))?;
-    let res = kcore::compute_bivariate_moran_inference(
+    let permutation_config = permutation_config(args);
+    #[cfg(kira_spatial_local_crates)]
+    let res = kcore::compute_bivariate_moran_inference_scoped(
         &fa,
         &fb,
         index,
         cfg,
-        kcore::MoranInferenceConfig {
-            permutations: args.stats_permutations,
-            seed: args.stats_seed,
-        },
+        permutation_config,
+        args.stats_scope.into(),
     )?;
+    #[cfg(not(kira_spatial_local_crates))]
+    let res = kcore::compute_bivariate_moran_inference(&fa, &fb, index, cfg, permutation_config)?;
 
     let local_q_sparse = res.local_q_value.values();
     let n_sig = local_q_sparse.iter().filter(|&&q| q < 0.05).count() as u32;
-
-    let has_inference = args.stats_permutations > 0 && res.weight_sum > 0.0;
+    let has_inference = permutation_config.permutations > 0 && res.weight_sum > 0.0;
+    let has_global_inference = has_inference && args.stats_scope.global();
+    let local = local_maps(
+        grid,
+        has_inference && args.stats_scope.local(),
+        res.local_z_score.values(),
+        local_q_sparse,
+    )?;
     let interpretation =
         format!("Bivariate Moran compares {gene_a} at each bin with {gene_b} in neighboring bins.");
 
@@ -238,11 +270,12 @@ fn compute_colocalize(
             gene_a,
             gene_b,
             global_bivariate_moran_r: res.global_r,
-            global_p_value: has_inference.then_some(res.global_p_value),
-            global_z_score: has_inference.then_some(res.global_z_score),
+            global_p_value: has_global_inference.then_some(res.global_p_value),
+            global_z_score: has_global_inference.then_some(res.global_z_score),
             n_valid: res.n_valid,
             weight_sum: res.weight_sum,
-            permutations: args.stats_permutations,
+            permutations: permutation_config.permutations,
+            inference_scope: args.stats_scope,
             seed: args.stats_seed,
             neighbor_mode: match (grid.lattice, cfg.neighbor_radius) {
                 (Lattice::VisiumHex, 1) => "visium_hex",
@@ -260,8 +293,7 @@ fn compute_colocalize(
         },
         nx: grid.nx,
         ny: grid.ny,
-        local_z: grid.scatter_to_dense(res.local_z_score.values())?,
-        local_q: grid.scatter_to_dense(local_q_sparse)?,
+        local,
     })
 }
 
@@ -272,15 +304,17 @@ fn compute_spatial_stats(
     args: &RunArgs,
 ) -> Result<SpatialStatsArtifacts, OrchestratorError> {
     let cfg = statistics_config(grid.lattice, 1)?;
-    let inf = kcore::compute_moran_inference(
+    let permutation_config = permutation_config(args);
+    #[cfg(kira_spatial_local_crates)]
+    let inf = kcore::compute_moran_inference_scoped(
         core_gene,
         index,
         cfg,
-        kcore::MoranInferenceConfig {
-            permutations: args.stats_permutations,
-            seed: args.stats_seed,
-        },
+        permutation_config,
+        args.stats_scope.into(),
     )?;
+    #[cfg(not(kira_spatial_local_crates))]
+    let inf = kcore::compute_moran_inference(core_gene, index, cfg, permutation_config)?;
     let getis = kcore::compute_getis_ord_gstar_local(core_gene, index, cfg)?;
 
     // Count locally significant bins (BH-q < 0.05) across both statistics.
@@ -293,18 +327,26 @@ fn compute_spatial_stats(
         }
     }
 
-    let has_inference = args.stats_permutations > 0
+    let has_inference = permutation_config.permutations > 0
         && inf.stats.n_valid >= 3
         && inf.stats.weight_sum > 0.0
         && inf.stats.variance * f64::from(inf.stats.n_valid) > cfg.eps;
+    let has_global_inference = has_inference && args.stats_scope.global();
+    let local_moran = local_maps(
+        grid,
+        has_inference && args.stats_scope.local(),
+        inf.local_z_score.values(),
+        moran_q,
+    )?;
     let global = SpatialStatsGlobal {
         global_moran_i: inf.stats.global_moran_i,
-        global_moran_p_value: has_inference.then_some(inf.global_p_value),
-        global_moran_z_score: has_inference.then_some(inf.global_z_score),
+        global_moran_p_value: has_global_inference.then_some(inf.global_p_value),
+        global_moran_z_score: has_global_inference.then_some(inf.global_z_score),
         global_geary_c: inf.stats.global_geary_c,
         n_valid: inf.stats.n_valid,
         weight_sum: inf.stats.weight_sum,
-        permutations: args.stats_permutations,
+        permutations: permutation_config.permutations,
+        inference_scope: args.stats_scope,
         seed: args.stats_seed,
         neighbor_mode: if grid.lattice == Lattice::VisiumHex {
             "visium_hex"
@@ -320,11 +362,38 @@ fn compute_spatial_stats(
         global,
         nx: grid.nx,
         ny: grid.ny,
-        local_moran_z: grid.scatter_to_dense(inf.local_z_score.values())?,
-        local_moran_q: grid.scatter_to_dense(moran_q)?,
+        local_moran,
         getis_z: grid.scatter_to_dense(getis.z_score.values())?,
         getis_q: grid.scatter_to_dense(getis_q_sparse)?,
     })
+}
+
+fn permutation_config(args: &RunArgs) -> kcore::MoranInferenceConfig {
+    let permutations = if args.stats_scope == StatsScope::Observed {
+        0
+    } else {
+        args.stats_permutations
+    };
+    kcore::MoranInferenceConfig {
+        permutations,
+        seed: args.stats_seed,
+    }
+}
+
+fn local_maps(
+    grid: &GridMapping,
+    enabled: bool,
+    z: &[f32],
+    q: &[f32],
+) -> Result<Option<LocalInferenceMaps>, OrchestratorError> {
+    enabled
+        .then(|| {
+            Ok(LocalInferenceMaps {
+                z: grid.scatter_to_dense(z)?,
+                q: grid.scatter_to_dense(q)?,
+            })
+        })
+        .transpose()
 }
 
 fn compute_domains(

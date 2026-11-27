@@ -77,16 +77,10 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
 
     if let Some(stats) = &stats {
         let t_stats = Instant::now();
-        crate::image_render::write_spatial_stats_outputs(&args, stats)?;
         files.extend(
-            [
-                "spatial_stats.json",
-                "spatial.local_moran_z.webp",
-                "spatial.getis_gstar_z.webp",
-                "spatial.getis_hotspots.webp",
-                "spatial.local_moran_clusters.webp",
-            ]
-            .map(str::to_owned),
+            crate::image_render::write_spatial_stats_outputs(&args, stats)?
+                .into_iter()
+                .map(str::to_owned),
         );
         log_timing("spatial_stats_outputs", t_stats);
     }
@@ -98,14 +92,10 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     }
     if let Some(coloc) = &coloc {
         let t_col = Instant::now();
-        crate::image_render::write_colocalize_outputs(&args, coloc)?;
         files.extend(
-            [
-                "colocalize.json",
-                "colocalize.local_z.webp",
-                "colocalize.significant.webp",
-            ]
-            .map(str::to_owned),
+            crate::image_render::write_colocalize_outputs(&args, coloc)?
+                .into_iter()
+                .map(str::to_owned),
         );
         log_timing("colocalize_outputs", t_col);
     }

@@ -421,32 +421,38 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
          background,0,2,0,28,10\n",
     )
     .unwrap();
-    let out = fixture.0.join("hex");
-    let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
-        .args(["run", "--input"])
-        .arg(fixture.0.join("matrix.h5"))
-        .arg("--out-dir")
-        .arg(&out)
-        .args([
-            "--genes",
-            "A,B",
-            "--signal",
-            "raw",
-            "--normalize",
-            "none",
-            "--spatial-stats",
-            "--colocalize",
-            "A,B",
-            "--stats-permutations",
-            "0",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let run = |scope: &str, permutations: &str| {
+        let out = fixture.0.join(scope);
+        let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(fixture.0.join("matrix.h5"))
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                "A,B",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--spatial-stats",
+                "--colocalize",
+                "A,B",
+                "--stats-permutations",
+                permutations,
+                "--stats-scope",
+                scope,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    };
+    let out = run("observed", "0");
     let stats: Value =
         serde_json::from_slice(&fs::read(out.join("spatial_stats.json")).unwrap()).unwrap();
     let coloc: Value =
@@ -458,4 +464,22 @@ fn classic_visium_statistics_use_the_hexagonal_graph_without_inference() {
     assert!(stats["global_moran_p_value"].is_null());
     assert!(stats["global_moran_z_score"].is_null());
     assert!(coloc["global_p_value"].is_null());
+    assert!(!out.join("colocalize.local_z.webp").exists());
+    assert!(!out.join("spatial.local_moran_clusters.webp").exists());
+    assert!(out.join("spatial.getis_hotspots.webp").exists());
+
+    for (scope, has_global) in [("global", true), ("local", false)] {
+        let out = run(scope, "19");
+        let coloc: Value =
+            serde_json::from_slice(&fs::read(out.join("colocalize.json")).unwrap()).unwrap();
+        assert_eq!(coloc["global_p_value"].is_number(), has_global);
+        assert_eq!(coloc["global_bivariate_moran_r"], -0.6);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(
+            files.contains(&"colocalize.local_z.webp".into()),
+            !has_global
+        );
+    }
 }

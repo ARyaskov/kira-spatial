@@ -114,6 +114,9 @@ pub(crate) struct RunArgs {
     /// Permutations for Moran's I significance (pseudo p-value resolution).
     #[arg(long, default_value_t = 999)]
     pub(crate) stats_permutations: u32,
+    /// Run both Moran permutation tests, only global or local tests, or observed statistics.
+    #[arg(long, value_enum, default_value = "both")]
+    pub(crate) stats_scope: StatsScope,
     /// Deterministic seed for permutation inference.
     #[arg(long, default_value_t = 0x5EED_1234_ABCD_0001)]
     pub(crate) stats_seed: u64,
@@ -204,6 +207,25 @@ pub(crate) enum BinAggregation {
     MeanNormalized,
     /// Sum raw UMI counts of valid fine bins, then normalize the larger bins.
     SumCounts,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum StatsScope {
+    Both,
+    Global,
+    Local,
+    Observed,
+}
+
+impl StatsScope {
+    pub(crate) fn global(self) -> bool {
+        matches!(self, Self::Both | Self::Global)
+    }
+
+    pub(crate) fn local(self) -> bool {
+        matches!(self, Self::Both | Self::Local)
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, serde::Serialize, PartialEq, Eq)]
