@@ -3,7 +3,7 @@ use std::time::Instant;
 use kira_spatial_core as kcore;
 use kira_spatial_io::{BinsCsr, Dataset, LoadConfig};
 
-use crate::cli::{RunArgs, SignalKind};
+use crate::cli::{BinAggregation, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
 use crate::feature_slice::{
     FeatureSliceCache, detect_feature_slice_paths, feature_slice_cache_path,
@@ -33,41 +33,32 @@ pub(crate) fn is_feature_slice_matrix_missing(err: &kira_spatial_io::SpatialIoEr
     err.to_string().contains("missing /matrix/barcodes dataset")
 }
 
-/// Coarsen the grid by `factor` (N×N fine cells → one super-bin): per-gene
-/// values are pooled by mean, the library size by sum, and a coarse bin is valid
-/// if any of its fine bins was. Returns the coarse grid, core domain, validity
-/// mask, (optional) library size, and pooled per-gene fields. This densifies
-/// sparse HD bins and lifts the whole analysis to a compartment scale.
-#[allow(clippy::type_complexity)]
+type CoarsenedFields = (GridMapping, Vec<bool>, Option<Vec<f32>>, Vec<Vec<f32>>);
+
+/// Coarsen during analysis using measured tissue bins only.
 fn apply_bin_aggregate(
     grid: &GridMapping,
     valid: &[bool],
     libsize: Option<&[f32]>,
     per_gene: &[Vec<f32>],
     factor: u32,
-) -> Result<
-    (
-        GridMapping,
-        kcore::SpatialDomain,
-        Vec<bool>,
-        Option<Vec<f32>>,
-        Vec<Vec<f32>>,
-    ),
-    OrchestratorError,
-> {
+    mode: BinAggregation,
+) -> Result<CoarsenedFields, OrchestratorError> {
     let (coarse_grid, assign, n_coarse) = grid.coarsen_plan(factor)?;
     let mut counts = vec![0_u32; n_coarse];
     let mut coarse_valid = vec![false; n_coarse];
     for (i, &c) in assign.iter().enumerate() {
-        counts[c as usize] += 1;
         if valid[i] {
+            counts[c as usize] += 1;
             coarse_valid[c as usize] = true;
         }
     }
     let coarse_libsize = libsize.map(|ls| {
         let mut out = vec![0.0_f32; n_coarse];
         for (i, &c) in assign.iter().enumerate() {
-            out[c as usize] += ls[i];
+            if valid[i] {
+                out[c as usize] += ls[i];
+            }
         }
         out
     });
@@ -75,29 +66,24 @@ fn apply_bin_aggregate(
     for g in per_gene {
         let mut acc = vec![0.0_f32; n_coarse];
         for (i, &c) in assign.iter().enumerate() {
-            acc[c as usize] += g[i];
+            if valid[i] {
+                acc[c as usize] += g[i];
+            }
         }
         for (c, a) in acc.iter_mut().enumerate() {
-            if counts[c] > 0 {
+            if mode == BinAggregation::MeanNormalized && counts[c] > 0 {
                 *a /= counts[c] as f32;
             }
         }
         coarse_per_gene.push(acc);
     }
-    let coarse_domain = coarse_grid.to_core_domain_with_mask(&coarse_valid)?;
     eprintln!(
         "[bin-aggregate] factor {} -> {} coarse bins (from {} fine)",
         factor,
         n_coarse,
         assign.len()
     );
-    Ok((
-        coarse_grid,
-        coarse_domain,
-        coarse_valid,
-        coarse_libsize,
-        coarse_per_gene,
-    ))
+    Ok((coarse_grid, coarse_valid, coarse_libsize, coarse_per_gene))
 }
 
 pub(crate) fn compute_signal_dense_from_dataset(
@@ -346,27 +332,47 @@ fn analyze(
 ) -> Result<LoadedSignal, OrchestratorError> {
     let grid = GridMapping::from_io_domain(io_domain)?;
     let valid: Vec<bool> = io_domain.tissue_mask.iter().map(|b| *b).collect();
-    for values in &mut per_gene {
-        crate::pipeline::normalize::normalize_gene(
-            values,
-            libsize.as_deref(),
-            args.normalize,
-            args.target_sum,
-        );
+    let normalize = |fields: &mut [Vec<f32>], libsize: Option<&[f32]>| {
+        for values in fields {
+            crate::pipeline::normalize::normalize_gene(
+                values,
+                libsize,
+                args.normalize,
+                args.target_sum,
+            );
+        }
+    };
+    let pool_counts = args.bin_aggregate > 1 && args.bin_aggregation == BinAggregation::SumCounts;
+    if !pool_counts {
+        normalize(&mut per_gene, libsize.as_deref());
     }
-
-    let (grid, core_domain, valid, libsize, per_gene) = if args.bin_aggregate > 1 {
+    let (grid, mut valid, libsize, mut per_gene) = if args.bin_aggregate > 1 {
         apply_bin_aggregate(
             &grid,
             &valid,
             libsize.as_deref(),
             &per_gene,
             args.bin_aggregate,
+            args.bin_aggregation,
         )?
     } else {
-        let core_domain = grid.to_core_domain(io_domain)?;
-        (grid, core_domain, valid, libsize, per_gene)
+        (grid, valid, libsize, per_gene)
     };
+    if pool_counts {
+        normalize(&mut per_gene, libsize.as_deref());
+    }
+    if args.min_counts > 0.0 {
+        let libsize = libsize
+            .as_deref()
+            .filter(|counts| counts.len() == valid.len())
+            .ok_or(OrchestratorError::InvalidInput(
+                "--min-counts requires total UMI counts aligned with the analysis bins",
+            ))?;
+        for (valid, &count) in valid.iter_mut().zip(libsize) {
+            *valid &= count >= args.min_counts;
+        }
+    }
+    let core_domain = grid.to_core_domain_with_mask(&valid)?;
 
     let panel = crate::pipeline::normalize::aggregate_panel(&per_gene, &valid, args.panel)?;
     let panel = kcore::Field::new(&core_domain, panel)?;
@@ -408,14 +414,7 @@ fn analyze(
         .map(String::as_str)
         .zip(per_gene.iter().map(Vec::as_slice))
         .collect();
-    let (stats, domains, coloc) = build_extras(
-        &panel,
-        &core_domain,
-        &grid,
-        args,
-        &per_gene_ref,
-        libsize.as_deref(),
-    )?;
+    let (stats, domains, coloc) = build_extras(&panel, &core_domain, &grid, args, &per_gene_ref)?;
     Ok(LoadedSignal {
         grid,
         signal_dense,
@@ -428,8 +427,9 @@ fn analyze(
 
 #[cfg(test)]
 mod tests {
-    use super::load_matrix_fields;
-    use kira_spatial_io::{BinsCsr, Indptr};
+    use super::{apply_bin_aggregate, load_matrix_fields};
+    use crate::{cli::BinAggregation, pipeline::grid::GridMapping};
+    use kira_spatial_io::{BinsCsr, CoordSystem, Indptr, SpatialDomain};
 
     #[test]
     fn reads_compact_and_wide_csr_without_changing_fields() {
@@ -438,6 +438,39 @@ mod tests {
             let (fields, totals) = load_matrix_fields(&csr, &[2, 1], 3).unwrap();
             assert_eq!(fields, [vec![5.0, 0.0, 0.0], vec![0.0, 0.0, 9.0]]);
             assert_eq!(totals, [7.0, 0.0, 9.0]);
+        }
+    }
+
+    #[test]
+    fn bin_aggregation_excludes_background_and_distinguishes_sums_from_means() {
+        let domain = SpatialDomain::new(
+            vec![0.0, 1.0, 0.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            Some(vec![0, 0, 1, 1]),
+            Some(vec![0, 1, 0, 1]),
+            vec![0, 1, 2, 3],
+            [true, false, true, true].into_iter().collect(),
+            CoordSystem::Pixel,
+            1,
+        )
+        .unwrap();
+        let grid = GridMapping::from_io_domain(&domain).unwrap();
+        for (mode, expected) in [
+            (BinAggregation::MeanNormalized, 3.0),
+            (BinAggregation::SumCounts, 9.0),
+        ] {
+            let (_, valid, totals, values) = apply_bin_aggregate(
+                &grid,
+                &[true, false, true, true],
+                Some(&[10.0, 1000.0, 50.0, 5.0]),
+                &[vec![1.0, 100.0, 5.0, 3.0]],
+                2,
+                mode,
+            )
+            .unwrap();
+            assert_eq!(valid, [true]);
+            assert_eq!(totals.unwrap(), [65.0]);
+            assert_eq!(values, [vec![expected]]);
         }
     }
 }

@@ -77,51 +77,6 @@ impl GridMapping {
             origin_y: min_row as f32,
         })
     }
-    pub(crate) fn to_core_domain(
-        &self,
-        io_domain: &kira_spatial_io::SpatialDomain,
-    ) -> Result<kcore::SpatialDomain, OrchestratorError> {
-        let width = u32::try_from(self.nx)
-            .map_err(|_| OrchestratorError::InvalidInput("nx does not fit u32"))?;
-        let height = u32::try_from(self.ny)
-            .map_err(|_| OrchestratorError::InvalidInput("ny does not fit u32"))?;
-
-        let mut x_q = Vec::with_capacity(self.cols.len());
-        let mut y_q = Vec::with_capacity(self.rows.len());
-        for i in 0..self.rows.len() {
-            x_q.push(
-                i32::try_from(self.cols[i])
-                    .map_err(|_| OrchestratorError::InvalidInput("grid_col does not fit i32"))?,
-            );
-            y_q.push(
-                i32::try_from(self.rows[i])
-                    .map_err(|_| OrchestratorError::InvalidInput("grid_row does not fit i32"))?,
-            );
-        }
-
-        let mut mask = Vec::with_capacity(io_domain.len());
-        for i in 0..io_domain.len() {
-            mask.push(u8::from(io_domain.tissue_mask[i]));
-        }
-
-        let grid = kcore::GridSpec::new(
-            i32::try_from(self.min_col)
-                .map_err(|_| OrchestratorError::InvalidInput("min_col does not fit i32"))?,
-            i32::try_from(self.min_row)
-                .map_err(|_| OrchestratorError::InvalidInput("min_row does not fit i32"))?,
-            1,
-            width,
-            height,
-        )?;
-
-        Ok(kcore::SpatialDomain::new_quantized(
-            x_q,
-            y_q,
-            Some(mask),
-            Some(grid),
-        )?)
-    }
-
     /// Builds a core domain over the same geometry but with an explicit validity
     /// mask (`valid[i] == true` keeps bin `i`). Used to apply a per-bin QC mask
     /// (e.g. minimum library size) so spatial statistics ignore background bins.

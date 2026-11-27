@@ -1,10 +1,4 @@
 //! Per-bin expression normalization and panel aggregation.
-//!
-//! This is the scientific pre-processing the operators depend on: raw 10x counts
-//! are zero-inflated and library-size-confounded, so we apply CPM-style
-//! library-size scaling + log1p before any differential operator, and aggregate
-//! multi-gene panels with a Seurat-style module score (z-score per gene, then
-//! mean) rather than summing raw counts of a biologically heterogeneous panel.
 
 use crate::cli::{NormalizeMode, PanelMode};
 use crate::error::OrchestratorError;
@@ -53,7 +47,7 @@ pub(crate) fn normalize_gene(
 /// Aggregate already-normalized per-gene fields into a single field.
 ///
 /// A single gene passes through unchanged. Multi-gene panels use either a plain
-/// sum (legacy) or a Seurat-style module score (default). `valid` marks bins
+/// sum or the mean of gene-wise z-scores (default). `valid` marks bins
 /// included in the module-score statistics; its length must match each field.
 pub(crate) fn aggregate_panel(
     per_gene: &[Vec<f32>],
@@ -84,7 +78,7 @@ pub(crate) fn aggregate_panel(
             }
             Ok(out)
         }
-        PanelMode::ModuleScore => {
+        PanelMode::MeanZscore => {
             let refs: Vec<&[f32]> = per_gene.iter().map(|v| v.as_slice()).collect();
             Ok(kira_spatial_field::module_score(&refs, valid)?)
         }

@@ -40,6 +40,12 @@ pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
         ));
     }
 
+    if !args.min_counts.is_finite() || args.min_counts < 0.0 {
+        return Err(OrchestratorError::InvalidInput(
+            "min_counts must be finite and >= 0",
+        ));
+    }
+
     create_dir_all(&args.out_dir)?;
 
     let t_load_signal = Instant::now();

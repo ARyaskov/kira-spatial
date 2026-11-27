@@ -103,61 +103,23 @@ pub(crate) fn build_extras(
     grid: &GridMapping,
     args: &RunArgs,
     per_gene: &[(&str, &[f32])],
-    qc_libsize: Option<&[f32]>,
 ) -> Result<AnalysisArtifacts, OrchestratorError> {
     if !(args.spatial_stats || args.domains || args.colocalize.is_some()) {
         return Ok((None, None, None));
     }
 
-    // Optionally tighten the domain validity with a per-bin QC mask (min library
-    // size), so spatial statistics ignore empty background bins.
-    let qc_domain_owned: Option<kcore::SpatialDomain> = if args.min_counts > 0.0 {
-        match qc_libsize {
-            Some(libsize) => {
-                let mut valid_qc = Vec::with_capacity(core_domain.len());
-                for i in 0..core_domain.len() {
-                    let lib = libsize.get(i).copied().unwrap_or(0.0);
-                    valid_qc.push(core_domain.is_valid(i) && lib >= args.min_counts);
-                }
-                let kept = valid_qc.iter().filter(|&&v| v).count();
-                eprintln!(
-                    "[qc] min-counts={} -> {} / {} bins pass QC ({:.1}%)",
-                    args.min_counts,
-                    kept,
-                    core_domain.len(),
-                    100.0 * kept as f64 / core_domain.len().max(1) as f64
-                );
-                Some(grid.to_core_domain_with_mask(&valid_qc)?)
-            }
-            None => {
-                eprintln!(
-                    "warning: --min-counts requested but no per-bin library size is available on \
-                     this input path; QC mask skipped"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let eff_domain: &kcore::SpatialDomain = qc_domain_owned.as_ref().unwrap_or(core_domain);
-
-    // Re-materialize the aggregate field on the effective domain (same per-bin
-    // values; only validity differs).
-    let eff_gene = kcore::Field::new(eff_domain, core_gene.values().to_vec())?;
-
     let stats = if args.spatial_stats {
-        Some(compute_spatial_stats(&eff_gene, eff_domain, grid, args)?)
+        Some(compute_spatial_stats(core_gene, core_domain, grid, args)?)
     } else {
         None
     };
     let domains = if args.domains {
-        Some(compute_domains(&eff_gene, eff_domain, grid, args)?)
+        Some(compute_domains(core_gene, core_domain, grid, args)?)
     } else {
         None
     };
     let coloc = if args.colocalize.is_some() {
-        Some(compute_colocalize(eff_domain, grid, args, per_gene)?)
+        Some(compute_colocalize(core_domain, grid, args, per_gene)?)
     } else {
         None
     };

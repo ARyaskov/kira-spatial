@@ -89,10 +89,8 @@ pub(crate) struct RunArgs {
     /// Seurat NormalizeData / scanpy default).
     #[arg(long, default_value_t = 10000.0)]
     pub(crate) target_sum: f32,
-    /// How to aggregate a multi-gene panel into a single field. `module-score`
-    /// (Seurat AddModuleScore: z-score each gene across bins, then average) is
-    /// the biologically correct default; `sum` reproduces the legacy raw sum.
-    #[arg(long, value_enum, default_value = "module-score")]
+    /// Combine multiple genes by averaging their per-gene z-scores or by summing.
+    #[arg(long, value_enum, default_value = "mean-zscore")]
     pub(crate) panel: PanelMode,
     /// Gaussian pre-smoothing sigma (in cells) applied before noise-sensitive
     /// second-order operators (laplacian, hessian, curvature, divergence) on
@@ -127,17 +125,15 @@ pub(crate) struct RunArgs {
     /// Uses `--stats-permutations`/`--stats-seed`.
     #[arg(long)]
     pub(crate) colocalize: Option<String>,
-    /// QC mask for spatial statistics: drop bins whose total library size (counts
-    /// over all genes) is below this threshold, so spatial-stats / domains /
-    /// colocalize ignore empty background bins. 0 disables QC. Applies only where
-    /// a per-bin library size is available (dataset path; feature-slice fast path).
+    /// Minimum total UMI count per analysis bin, applied before panel fitting and spatial operators.
     #[arg(long, default_value_t = 0.0)]
     pub(crate) min_counts: f32,
-    /// Coarsen the grid by this integer factor before signal/stats (8µm → N·8µm
-    /// super-bins): per-gene fields are pooled, densifying sparse HD bins and
-    /// lifting analysis to a compartment scale. 1 disables aggregation.
-    #[arg(long, default_value_t = 1)]
+    /// Group N×N fine bins into one analysis bin. 1 disables aggregation.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     pub(crate) bin_aggregate: u32,
+    /// Choose how expression is pooled when --bin-aggregate is greater than 1.
+    #[arg(long, value_enum, default_value = "mean-normalized")]
+    pub(crate) bin_aggregation: BinAggregation,
     /// Neighbourhood radius (in grid cells) for `--colocalize` bivariate Moran.
     /// 1 = immediate neighbours; larger integrates a wider Euclidean disk to
     /// capture compartment-scale co-localization (anti-MAUP).
@@ -172,7 +168,16 @@ pub(crate) enum NormalizeMode {
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub(crate) enum PanelMode {
     Sum,
-    ModuleScore,
+    #[value(alias = "module-score")]
+    MeanZscore,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum BinAggregation {
+    /// Average the normalized expression of valid fine bins.
+    MeanNormalized,
+    /// Sum raw UMI counts of valid fine bins, then normalize the larger bins.
+    SumCounts,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

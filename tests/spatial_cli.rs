@@ -100,6 +100,8 @@ fn matrix_run_writes_gene_maps_and_panel_statistics() {
             "raw",
             "--normalize",
             "none",
+            "--panel",
+            "module-score",
             "--spatial-stats",
             "--colocalize",
             "A,B",
