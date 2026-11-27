@@ -801,6 +801,34 @@ fn matrix_projection_is_rejected_before_allocating_an_oversized_panel() {
         "{stderr}"
     );
     assert!(!out.join("run.json").exists());
+    let out = root.join("limited-aggregation");
+    let repeated = vec!["A"; 450].join(",");
+    let result = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .args(["run", "--input"])
+        .arg(root)
+        .arg("--out-dir")
+        .arg(&out)
+        .args([
+            "--genes",
+            &repeated,
+            "--normalize",
+            "none",
+            "--signal",
+            "raw",
+            "--bin-aggregate",
+            "2",
+            "--memory-budget-mb",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("bin aggregation fields and retained fine fields"),
+        "{stderr}"
+    );
+    assert!(!out.join("run.json").exists());
 }
 
 #[test]

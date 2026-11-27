@@ -251,6 +251,24 @@ impl GridMapping {
         )?)
     }
 
+    fn coarse_bounds(&self, factor: u32) -> (u32, u32, usize, usize) {
+        let min_col = self.min_col / factor;
+        let min_row = self.min_row / factor;
+        let max_col = (self.min_col + (self.nx - 1) as u32) / factor;
+        let max_row = (self.min_row + (self.ny - 1) as u32) / factor;
+        (
+            min_col,
+            min_row,
+            (max_col - min_col + 1) as usize,
+            (max_row - min_row + 1) as usize,
+        )
+    }
+
+    pub(crate) fn coarse_bin_bound(&self, factor: u32) -> usize {
+        let (_, _, width, height) = self.coarse_bounds(factor);
+        self.rows.len().min(width.saturating_mul(height))
+    }
+
     /// Plans a coarsening of the grid by `factor` (NxN fine cells → one
     /// super-bin). Returns the coarse `GridMapping` (one entry per occupied
     /// coarse cell, in first-appearance order), an `assign` map from each fine
@@ -264,12 +282,7 @@ impl GridMapping {
                 "bin-aggregate factor must be >= 2",
             ));
         }
-        let min_col = self.min_col / factor;
-        let min_row = self.min_row / factor;
-        let max_col = (self.min_col + (self.nx - 1) as u32) / factor;
-        let max_row = (self.min_row + (self.ny - 1) as u32) / factor;
-        let cnx = (max_col - min_col + 1) as usize;
-        let cny = (max_row - min_row + 1) as usize;
+        let (min_col, min_row, cnx, cny) = self.coarse_bounds(factor);
 
         let mut cell_index: HashMap<(u32, u32), u32> = HashMap::new();
         let mut crows = Vec::new();

@@ -33,10 +33,42 @@ fn apply_bin_aggregate(
     valid: &[bool],
     libsize: Option<&[f32]>,
     per_gene: &[Vec<f32>],
-    factor: u32,
-    mode: BinAggregation,
+    args: &RunArgs,
+    resident_csr: usize,
 ) -> Result<CoarsenedFields, OrchestratorError> {
+    let factor = args.bin_aggregate;
+    let mode = args.bin_aggregation;
+    let grid_cell_bytes = 2 * size_of::<u32>() + size_of::<usize>();
+    let fine_bytes = resident_csr
+        .saturating_add(field_bytes(valid.len(), per_gene.len(), libsize.is_some()))
+        .saturating_add(
+            valid
+                .len()
+                .saturating_mul(grid_cell_bytes + size_of::<bool>()),
+        );
+    let assignment_bytes = valid.len().saturating_mul(size_of::<u32>());
+    // Allow for hash buckets, control bytes and overlap while the table grows.
+    let plan_bytes_per_bin =
+        grid_cell_bytes + size_of::<usize>() + 4 * (size_of::<(u32, u32, u32)>() + 1);
+    enforce_budget(
+        args,
+        "bin aggregation plan and retained fine fields",
+        fine_bytes.saturating_add(assignment_bytes).saturating_add(
+            grid.coarse_bin_bound(factor)
+                .saturating_mul(plan_bytes_per_bin),
+        ),
+    )?;
     let (coarse_grid, assign, n_coarse) = grid.coarsen_plan(factor)?;
+    let coarse_bytes = field_bytes(n_coarse, per_gene.len(), libsize.is_some()).saturating_add(
+        n_coarse.saturating_mul(grid_cell_bytes + size_of::<u32>() + size_of::<bool>()),
+    );
+    enforce_budget(
+        args,
+        "bin aggregation fields and retained fine fields",
+        fine_bytes
+            .saturating_add(assignment_bytes)
+            .saturating_add(coarse_bytes),
+    )?;
     let mut counts = vec![0_u32; n_coarse];
     let mut coarse_valid = vec![false; n_coarse];
     for (i, &c) in assign.iter().enumerate() {
@@ -103,15 +135,7 @@ pub(crate) fn compute_signal_dense_from_dataset(
         None
     };
     let csr_bytes = resident_csr_bytes(io_expr);
-    let projection_bytes = io_domain
-        .len()
-        .saturating_mul(
-            gene_ids
-                .len()
-                .saturating_add(usize::from(library_features.is_some())),
-        )
-        .saturating_mul(size_of::<f32>())
-        .saturating_add(gene_ids.len().saturating_mul(size_of::<Vec<f32>>()));
+    let projection_bytes = field_bytes(io_domain.len(), gene_ids.len(), library_features.is_some());
     enforce_budget(
         args,
         "matrix projection and resident CSR",
@@ -289,8 +313,8 @@ fn analyze(
             &valid,
             libsize.as_deref(),
             &per_gene,
-            args.bin_aggregate,
-            args.bin_aggregation,
+            args,
+            resident_csr,
         )?
     } else {
         (grid, valid, libsize, per_gene)
@@ -405,6 +429,12 @@ fn check_analysis_budget(
     )
 }
 
+fn field_bytes(bins: usize, fields: usize, totals: bool) -> usize {
+    bins.saturating_mul(fields.saturating_add(usize::from(totals)))
+        .saturating_mul(size_of::<f32>())
+        .saturating_add(fields.saturating_mul(size_of::<Vec<f32>>()))
+}
+
 fn resident_csr_bytes(matrix: &BinsCsr) -> usize {
     let offsets = match &matrix.indptr {
         Indptr::U32(values) => values.capacity().saturating_mul(size_of::<u32>()),
@@ -469,6 +499,23 @@ mod tests {
 
     #[test]
     fn bin_aggregation_excludes_background_and_distinguishes_sums_from_means() {
+        use crate::cli::{Cli, Command};
+        use clap::Parser;
+
+        let Cli {
+            cmd: Command::Run(mut args),
+        } = Cli::parse_from([
+            "kira-spatial",
+            "run",
+            "--input",
+            "fixture",
+            "--out-dir",
+            "out",
+            "--genes",
+            "A",
+            "--bin-aggregate",
+            "2",
+        ]);
         let domain = SpatialDomain::new(
             vec![0.0, 1.0, 0.0, 1.0],
             vec![0.0, 0.0, 1.0, 1.0],
@@ -485,13 +532,14 @@ mod tests {
             (BinAggregation::MeanNormalized, 3.0),
             (BinAggregation::SumCounts, 9.0),
         ] {
+            args.bin_aggregation = mode;
             let (_, valid, totals, values) = apply_bin_aggregate(
                 &grid,
                 &[true, false, true, true],
                 Some(&[10.0, 1000.0, 50.0, 5.0]),
                 &[vec![1.0, 100.0, 5.0, 3.0]],
-                2,
-                mode,
+                &args,
+                0,
             )
             .unwrap();
             assert_eq!(valid, [true]);
