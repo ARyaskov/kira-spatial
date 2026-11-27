@@ -1,0 +1,123 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hdf5::types::VarLenUnicode;
+use serde_json::Value;
+
+struct FixtureDir(PathBuf);
+
+impl FixtureDir {
+    fn new() -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("kira-spatial-cli-{}-{stamp}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_checkerboard_matrix(root: &Path) {
+    let strings = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| value.parse::<VarLenUnicode>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let h5 = hdf5::File::create(root.join("matrix.h5")).unwrap();
+    let matrix = h5.create_group("matrix").unwrap();
+    let features = matrix.create_group("features").unwrap();
+    matrix
+        .new_dataset_builder()
+        .with_data(&strings(&["b4", "b1", "b3", "b2"]))
+        .create("barcodes")
+        .unwrap();
+    features
+        .new_dataset_builder()
+        .with_data(&strings(&["B", "A"]))
+        .create("name")
+        .unwrap();
+    features
+        .new_dataset_builder()
+        .with_data(&strings(&["Gene Expression"; 2]))
+        .create("feature_type")
+        .unwrap();
+    matrix
+        .new_dataset_builder()
+        .with_data(&[2_u32, 4])
+        .create("shape")
+        .unwrap();
+    matrix
+        .new_dataset_builder()
+        .with_data(&[0_u32, 2, 4, 4, 4])
+        .create("indptr")
+        .unwrap();
+    matrix
+        .new_dataset_builder()
+        .with_data(&[0_u32, 1, 0, 1])
+        .create("indices")
+        .unwrap();
+    matrix
+        .new_dataset_builder()
+        .with_data(&[1_u32; 4])
+        .create("data")
+        .unwrap();
+
+    fs::create_dir(root.join("spatial")).unwrap();
+    fs::write(
+        root.join("spatial/tissue_positions.csv"),
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n\
+         b2,1,0,1,10,20\nb3,1,1,0,20,10\nb1,1,0,0,10,10\nb4,1,1,1,20,20\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn matrix_run_writes_gene_maps_and_panel_statistics() {
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+    let out_dir = fixture.0.join("out");
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+        .arg("run")
+        .arg("--h5")
+        .arg(fixture.0.join("matrix.h5"))
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .args([
+            "--genes",
+            "A,B",
+            "--signal",
+            "raw",
+            "--normalize",
+            "none",
+            "--spatial-stats",
+            "--stats-permutations",
+            "19",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stats: Value =
+        serde_json::from_slice(&fs::read(out_dir.join("spatial_stats.json")).unwrap()).unwrap();
+    assert_eq!(stats["n_valid"], 4);
+    assert_eq!(stats["weight_sum"], 8.0);
+    assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
+    for name in ["gene.A.webp", "gene.B.webp"] {
+        let map = image::open(out_dir.join(name)).unwrap();
+        assert_eq!((map.width(), map.height()), (2, 2));
+    }
+}

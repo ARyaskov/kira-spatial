@@ -131,10 +131,9 @@ pub(crate) fn compute_signal_dense_from_dataset(
     // Per-bin library sizes (total counts over ALL genes) for CPM normalization.
     let indptr_u64 = io_expr.indptr.to_u64_vec();
     let libsize = crate::pipeline::normalize::bin_library_sizes(&indptr_u64, &io_expr.data);
-    let valid: Vec<bool> = io_domain.tissue_mask.iter().map(|b| *b).collect();
 
-    // Build, normalize, and collect each requested gene's dense field.
-    let mut per_gene_norm = Vec::<Vec<f32>>::with_capacity(args.genes.len());
+    // Build each requested gene's field in canonical bin order.
+    let mut per_gene = Vec::<Vec<f32>>::with_capacity(args.genes.len());
     for gene in &args.genes {
         let gene_id = find_gene_id(features, gene)?;
         let gene_field = kcore::build_gene_field(
@@ -143,115 +142,12 @@ pub(crate) fn compute_signal_dense_from_dataset(
             gene_id,
             kcore::GeneFieldConfig::default(),
         )?;
-        let mut vals = gene_field.values().to_vec();
-        crate::pipeline::normalize::normalize_gene(
-            &mut vals,
-            Some(&libsize),
-            args.normalize,
-            args.target_sum,
-        );
-        per_gene_norm.push(vals);
+        per_gene.push(gene_field.values().to_vec());
     }
 
-    // Optional bin aggregation: pool fine bins into N×N super-bins for the whole
-    // downstream pipeline (operators, images, stats).
-    let (grid, core_domain, valid, libsize, per_gene_norm) = if args.bin_aggregate > 1 {
-        let (g, d, v, ls, pg) = apply_bin_aggregate(
-            &grid,
-            &valid,
-            Some(&libsize),
-            &per_gene_norm,
-            args.bin_aggregate,
-        )?;
-        (g, d, v, ls.unwrap_or_default(), pg)
-    } else {
-        (grid, core_domain, valid, libsize, per_gene_norm)
-    };
-
-    // Materialize normalized per-gene core fields (for per-gene output + cross-gradient).
-    let mut per_gene_fields = Vec::<(String, kcore::Field<'_>)>::with_capacity(args.genes.len());
-    for (gene, vals) in args.genes.iter().zip(per_gene_norm.iter()) {
-        per_gene_fields.push((gene.clone(), kcore::Field::new(&core_domain, vals.clone())?));
-    }
-
-    // Aggregate the panel into a single field (module score by default).
-    let core_values =
-        crate::pipeline::normalize::aggregate_panel(&per_gene_norm, &valid, args.panel)?;
-    let core_gene = kcore::Field::new(&core_domain, core_values)?;
-
-    let signal_sparse = if args.signal == SignalKind::CrossGradient {
-        if per_gene_fields.len() < 2 {
-            return Err(OrchestratorError::InvalidInput(
-                "cross-gradient requires at least two values in --genes",
-            ));
-        }
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &per_gene_fields[0].1,
-            Some(&per_gene_fields[1].1),
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    } else {
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &core_gene,
-            None,
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    };
-    let signal_dense = grid.scatter_to_dense(&signal_sparse)?;
-
-    let mut per_gene_signal_dense = Vec::<(String, Vec<f32>)>::new();
-    for (gene, gene_field) in &per_gene_fields {
-        let gene_signal_sparse = if args.signal == SignalKind::CrossGradient {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                gene_field,
-                Some(&core_gene),
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
-        } else {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                gene_field,
-                None,
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
-        };
-        let gene_signal_dense = grid.scatter_to_dense(&gene_signal_sparse)?;
-        per_gene_signal_dense.push((gene.clone(), gene_signal_dense));
-    }
-    let per_gene_ref: Vec<(&str, &[f32])> = args
-        .genes
-        .iter()
-        .map(|g| g.as_str())
-        .zip(per_gene_norm.iter().map(|v| v.as_slice()))
-        .collect();
-    let (stats, domains, coloc) = build_extras(
-        &core_gene,
-        &core_domain,
-        &grid,
-        args,
-        &per_gene_ref,
-        Some(&libsize),
-    )?;
+    let result = analyze(args, io_domain, per_gene, Some(libsize));
     log_timing("dataset_path_total", t_total);
-    Ok(LoadedSignal {
-        grid,
-        signal_dense,
-        per_gene_signal_dense,
-        stats,
-        domains,
-        coloc,
-    })
+    result
 }
 
 pub(crate) fn compute_signal_dense_from_feature_slice(
@@ -331,8 +227,8 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
         )
     };
     let expected_len = summed.len();
-    let mut per_gene_sparse = Vec::<(String, Vec<f32>)>::new();
-    per_gene_sparse.push((first_gene.clone(), summed));
+    let mut per_gene_sparse = Vec::<Vec<f32>>::with_capacity(args.genes.len());
+    per_gene_sparse.push(summed);
 
     // Per-bin library size (sum over all features) for CPM on the feature-slice
     // path; only the fast (H5 + coord-cache) branch can compute it.
@@ -348,7 +244,7 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
             })?;
             let values =
                 load_feature_slice_values_from_h5(&h5, idx, domain.len(), &cache.coord_to_bin)?;
-            per_gene_sparse.push((gene.clone(), values));
+            per_gene_sparse.push(values);
             eprintln!(
                 "[timing] feature_slice_fast_gene {} {:?}",
                 gene,
@@ -381,7 +277,7 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
                     "feature-slice domains mismatch across requested genes",
                 ));
             }
-            per_gene_sparse.push((gene.clone(), loaded.values));
+            per_gene_sparse.push(loaded.values);
             eprintln!(
                 "[timing] feature_slice_io_gene {} {:?}",
                 gene,
@@ -390,117 +286,9 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
         }
     }
 
-    let t_post = Instant::now();
-    let grid = GridMapping::from_io_domain(&domain)?;
-    let core_domain = grid.to_core_domain(&domain)?;
-    // CPM uses the per-bin library size when available (fast path); otherwise
-    // CpmLog1p degrades to log1p inside normalize_gene.
-    let valid: Vec<bool> = domain.tissue_mask.iter().map(|b| *b).collect();
-    for (_, vals) in per_gene_sparse.iter_mut() {
-        crate::pipeline::normalize::normalize_gene(
-            vals,
-            libsize_opt.as_deref(),
-            args.normalize,
-            args.target_sum,
-        );
-    }
-    let (grid, core_domain, valid, libsize_opt) = if args.bin_aggregate > 1 {
-        let fine_pg: Vec<Vec<f32>> = per_gene_sparse.iter().map(|(_, v)| v.clone()).collect();
-        let (cg, cd, cv, cls, cpg) = apply_bin_aggregate(
-            &grid,
-            &valid,
-            libsize_opt.as_deref(),
-            &fine_pg,
-            args.bin_aggregate,
-        )?;
-        for (k, (_, v)) in per_gene_sparse.iter_mut().enumerate() {
-            *v = cpg[k].clone();
-        }
-        (cg, cd, cv, cls)
-    } else {
-        (grid, core_domain, valid, libsize_opt)
-    };
-    let per_gene_vecs: Vec<Vec<f32>> = per_gene_sparse.iter().map(|(_, v)| v.clone()).collect();
-    let core_values =
-        crate::pipeline::normalize::aggregate_panel(&per_gene_vecs, &valid, args.panel)?;
-    let core_gene = kcore::Field::new(&core_domain, core_values)?;
-
-    let signal_sparse = if args.signal == SignalKind::CrossGradient {
-        if per_gene_sparse.len() < 2 {
-            return Err(OrchestratorError::InvalidInput(
-                "cross-gradient requires at least two values in --genes",
-            ));
-        }
-        let a = kcore::Field::new(&core_domain, per_gene_sparse[0].1.clone())?;
-        let b = kcore::Field::new(&core_domain, per_gene_sparse[1].1.clone())?;
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &a,
-            Some(&b),
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    } else {
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &core_gene,
-            None,
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    };
-    let signal_dense = grid.scatter_to_dense(&signal_sparse)?;
-    let mut per_gene_signal_dense = Vec::<(String, Vec<f32>)>::with_capacity(per_gene_sparse.len());
-    for (gene, sparse_vals) in per_gene_sparse {
-        let gf = kcore::Field::new(&core_domain, sparse_vals)?;
-        let sig_sparse = if args.signal == SignalKind::CrossGradient {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                &gf,
-                Some(&core_gene),
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
-        } else {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                &gf,
-                None,
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
-        };
-        let sig_dense = grid.scatter_to_dense(&sig_sparse)?;
-        per_gene_signal_dense.push((gene, sig_dense));
-    }
-    let per_gene_ref: Vec<(&str, &[f32])> = args
-        .genes
-        .iter()
-        .map(|g| g.as_str())
-        .zip(per_gene_vecs.iter().map(|v| v.as_slice()))
-        .collect();
-    let (stats, domains, coloc) = build_extras(
-        &core_gene,
-        &core_domain,
-        &grid,
-        args,
-        &per_gene_ref,
-        libsize_opt.as_deref(),
-    )?;
-    log_timing("feature_slice_postprocess", t_post);
+    let result = analyze(args, &domain, per_gene_sparse, libsize_opt);
     log_timing("feature_slice_total", t_total);
-    Ok(LoadedSignal {
-        grid,
-        signal_dense,
-        per_gene_signal_dense,
-        stats,
-        domains,
-        coloc,
-    })
+    result
 }
 
 pub(crate) fn compute_signal_dense_from_feature_slice_via_io(
@@ -518,8 +306,8 @@ pub(crate) fn compute_signal_dense_from_feature_slice_via_io(
     let summed = first.values;
     let domain = first.spatial_domain;
     let expected_len = summed.len();
-    let mut per_gene_sparse = Vec::<(String, Vec<f32>)>::new();
-    per_gene_sparse.push((first_gene.clone(), summed));
+    let mut per_gene_sparse = Vec::<Vec<f32>>::with_capacity(args.genes.len());
+    per_gene_sparse.push(summed);
 
     for gene in genes {
         let loaded =
@@ -529,93 +317,92 @@ pub(crate) fn compute_signal_dense_from_feature_slice_via_io(
                 "feature-slice domains mismatch across requested genes",
             ));
         }
-        per_gene_sparse.push((gene.clone(), loaded.values));
+        per_gene_sparse.push(loaded.values);
     }
 
-    let grid = GridMapping::from_io_domain(&domain)?;
-    let core_domain = grid.to_core_domain(&domain)?;
-    // feature-slice inputs carry no library size; CpmLog1p degrades to log1p.
-    let valid: Vec<bool> = domain.tissue_mask.iter().map(|b| *b).collect();
-    for (_, vals) in per_gene_sparse.iter_mut() {
-        crate::pipeline::normalize::normalize_gene(vals, None, args.normalize, args.target_sum);
+    let result = analyze(args, &domain, per_gene_sparse, None);
+    log_timing("feature_slice_io_total", t_total);
+    result
+}
+
+fn analyze(
+    args: &RunArgs,
+    io_domain: &kira_spatial_io::SpatialDomain,
+    mut per_gene: Vec<Vec<f32>>,
+    libsize: Option<Vec<f32>>,
+) -> Result<LoadedSignal, OrchestratorError> {
+    let grid = GridMapping::from_io_domain(io_domain)?;
+    let valid: Vec<bool> = io_domain.tissue_mask.iter().map(|b| *b).collect();
+    for values in &mut per_gene {
+        crate::pipeline::normalize::normalize_gene(
+            values,
+            libsize.as_deref(),
+            args.normalize,
+            args.target_sum,
+        );
     }
-    let (grid, core_domain, valid) = if args.bin_aggregate > 1 {
-        let fine_pg: Vec<Vec<f32>> = per_gene_sparse.iter().map(|(_, v)| v.clone()).collect();
-        let (cg, cd, cv, _cls, cpg) =
-            apply_bin_aggregate(&grid, &valid, None, &fine_pg, args.bin_aggregate)?;
-        for (k, (_, v)) in per_gene_sparse.iter_mut().enumerate() {
-            *v = cpg[k].clone();
-        }
-        (cg, cd, cv)
+
+    let (grid, core_domain, valid, libsize, per_gene) = if args.bin_aggregate > 1 {
+        apply_bin_aggregate(
+            &grid,
+            &valid,
+            libsize.as_deref(),
+            &per_gene,
+            args.bin_aggregate,
+        )?
     } else {
-        (grid, core_domain, valid)
+        let core_domain = grid.to_core_domain(io_domain)?;
+        (grid, core_domain, valid, libsize, per_gene)
     };
-    let per_gene_vecs: Vec<Vec<f32>> = per_gene_sparse.iter().map(|(_, v)| v.clone()).collect();
-    let core_values =
-        crate::pipeline::normalize::aggregate_panel(&per_gene_vecs, &valid, args.panel)?;
-    let core_gene = kcore::Field::new(&core_domain, core_values)?;
 
-    let signal_sparse = if args.signal == SignalKind::CrossGradient {
-        if per_gene_sparse.len() < 2 {
+    let panel = crate::pipeline::normalize::aggregate_panel(&per_gene, &valid, args.panel)?;
+    let panel = kcore::Field::new(&core_domain, panel)?;
+    let per_gene_fields = per_gene
+        .iter()
+        .map(|values| kcore::Field::new(&core_domain, values.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cross_gradient = args.signal == SignalKind::CrossGradient;
+    let transform = |field, reference| {
+        compute_signal(
+            args.signal,
+            &core_domain,
+            field,
+            reference,
+            args.pre_smooth_sigma,
+            args.fractal_window,
+        )
+    };
+    let signal = if cross_gradient {
+        let [first, second, ..] = per_gene_fields.as_slice() else {
             return Err(OrchestratorError::InvalidInput(
                 "cross-gradient requires at least two values in --genes",
             ));
-        }
-        let a = kcore::Field::new(&core_domain, per_gene_sparse[0].1.clone())?;
-        let b = kcore::Field::new(&core_domain, per_gene_sparse[1].1.clone())?;
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &a,
-            Some(&b),
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    } else {
-        compute_signal(
-            args.signal,
-            &core_domain,
-            &core_gene,
-            None,
-            args.pre_smooth_sigma,
-            args.fractal_window,
-        )?
-    };
-    let signal_dense = grid.scatter_to_dense(&signal_sparse)?;
-    let mut per_gene_signal_dense = Vec::<(String, Vec<f32>)>::with_capacity(per_gene_sparse.len());
-    for (gene, sparse_vals) in per_gene_sparse {
-        let gf = kcore::Field::new(&core_domain, sparse_vals)?;
-        let sig_sparse = if args.signal == SignalKind::CrossGradient {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                &gf,
-                Some(&core_gene),
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
-        } else {
-            compute_signal(
-                args.signal,
-                &core_domain,
-                &gf,
-                None,
-                args.pre_smooth_sigma,
-                args.fractal_window,
-            )?
         };
-        let sig_dense = grid.scatter_to_dense(&sig_sparse)?;
-        per_gene_signal_dense.push((gene, sig_dense));
+        transform(first, Some(second))?
+    } else {
+        transform(&panel, None)?
+    };
+    let signal_dense = grid.scatter_to_dense(&signal)?;
+
+    let mut per_gene_signal_dense = Vec::with_capacity(per_gene.len());
+    for (name, field) in args.genes.iter().zip(&per_gene_fields) {
+        let signal = transform(field, cross_gradient.then_some(&panel))?;
+        per_gene_signal_dense.push((name.clone(), grid.scatter_to_dense(&signal)?));
     }
-    let per_gene_ref: Vec<(&str, &[f32])> = args
+    let per_gene_ref: Vec<_> = args
         .genes
         .iter()
-        .map(|g| g.as_str())
-        .zip(per_gene_vecs.iter().map(|v| v.as_slice()))
+        .map(String::as_str)
+        .zip(per_gene.iter().map(Vec::as_slice))
         .collect();
-    let (stats, domains, coloc) =
-        build_extras(&core_gene, &core_domain, &grid, args, &per_gene_ref, None)?;
-    log_timing("feature_slice_io_total", t_total);
+    let (stats, domains, coloc) = build_extras(
+        &panel,
+        &core_domain,
+        &grid,
+        args,
+        &per_gene_ref,
+        libsize.as_deref(),
+    )?;
     Ok(LoadedSignal {
         grid,
         signal_dense,
