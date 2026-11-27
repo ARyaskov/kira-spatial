@@ -1,4 +1,4 @@
-"""Run the CLI tests against the four adjacent library checkouts."""
+"""Build the CLI or run its tests against the four adjacent library checkouts."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ import tomllib
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="Use cached Cargo dependencies.")
+    parser.add_argument("--run", nargs=argparse.REMAINDER, help="Run the CLI with these arguments.")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     siblings = {
@@ -43,10 +44,18 @@ def main() -> None:
 
         environment = os.environ.copy()
         environment.setdefault("CARGO_TARGET_DIR", str(root / "target" / "local-crates"))
-        command = ["cargo", "+1.100.0", "test", "--config", str(config)]
+        cargo = ["cargo", "+1.100.0"]
+        options = ["--config", str(config), "--manifest-path", str(workspace / "Cargo.toml")]
         if args.offline:
-            command.append("--offline")
-        result = subprocess.run(command + ["--", "--include-ignored"], cwd=workspace, env=environment)
+            options.append("--offline")
+
+        # Resolve relative inputs and outputs from the caller's directory.
+        if args.run is None:
+            command = [*cargo, "test", *options, "--", "--include-ignored"]
+            result = subprocess.run(command, cwd=workspace, env=environment)
+        else:
+            command = [*cargo, "update", "--workspace", *options]
+            result = subprocess.run(command, cwd=workspace, env=environment)
         if result.returncode:
             raise SystemExit(result.returncode)
 
@@ -54,6 +63,11 @@ def main() -> None:
         local_packages = {item["name"] for item in packages if "source" not in item}
         if missing := siblings.keys() - local_packages:
             raise SystemExit(f"Cargo did not use all four path patches: {', '.join(sorted(missing))}")
+
+        if args.run is not None:
+            command = [*cargo, "run", "--locked", *options, "--", *args.run]
+            raise SystemExit(subprocess.run(command, env=environment).returncode)
+
 
 
 if __name__ == "__main__":

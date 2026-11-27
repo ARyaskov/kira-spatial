@@ -45,7 +45,10 @@ cargo run --release -- run \
 `kira-spatial-io`, `kira-spatial-core`, `kira-spatial-field` and
 `kira-spatial-3d` checked out next to this repository, run
 `python3 scripts/test_local_crates.py` to exercise their current sources
-without changing the published dependency lockfile.
+without changing the published dependency lockfile. Run the CLI from those
+same sources with `python3 scripts/test_local_crates.py --run run --help`.
+Use this build for classic Visium hex statistics until the sibling crate
+revisions are available through the registry lockfile.
 
 ## Initial Tumor Hypothesis Screening
 
