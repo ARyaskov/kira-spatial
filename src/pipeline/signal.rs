@@ -65,6 +65,11 @@ pub(crate) fn median_or_default(values: &mut [f32], default: f32) -> f32 {
 }
 
 pub(crate) fn build_height_spec(args: &RunArgs) -> Result<HeightMapSpec, OrchestratorError> {
+    if !args.z_scale.is_finite() || !args.z_offset.is_finite() {
+        return Err(OrchestratorError::InvalidInput(
+            "height scale and offset must be finite",
+        ));
+    }
     let compute = if args.scalar {
         ComputeConfig {
             backend: ComputeBackend::Scalar,
@@ -378,12 +383,18 @@ pub(crate) fn normalize_for_contours(signal_dense: &[f32], spec: HeightMapSpec) 
         })
         .collect();
 
-    normalize(
+    let mut normalized = normalize(
         &transformed,
         NormalizeOptions {
             policy: spec.normalization,
         },
-    )
+    );
+    for (value, &source) in normalized.iter_mut().zip(signal_dense) {
+        if !source.is_finite() {
+            *value = f32::NAN;
+        }
+    }
+    normalized
 }
 
 fn map_height_mode(mode: HeightModeArg) -> HeightMode {

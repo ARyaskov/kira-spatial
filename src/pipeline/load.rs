@@ -228,12 +228,12 @@ fn analyze(
     } else {
         transform(&panel, None)?
     };
-    let signal_dense = grid.scatter_to_dense(&signal)?;
+    let signal_dense = grid.scatter_observed(&signal, &valid)?;
 
     let mut per_gene_signal_dense = Vec::with_capacity(per_gene.len());
     for (name, field) in args.genes.iter().zip(&per_gene_fields) {
         let signal = transform(field, cross_gradient.then_some(&panel))?;
-        per_gene_signal_dense.push((name.clone(), grid.scatter_to_dense(&signal)?));
+        per_gene_signal_dense.push((name.clone(), grid.scatter_observed(&signal, &valid)?));
     }
     let per_gene_ref: Vec<_> = args
         .genes

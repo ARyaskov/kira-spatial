@@ -4,12 +4,13 @@ use std::path::Path;
 
 use image::ExtendedColorType;
 use image::codecs::webp::WebPEncoder;
-use kira_spatial_3d::{ScalarField, SpatialDomain, build_heights};
 
 use crate::cli::{HeightModeArg, LaplacianVizMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
 use crate::pipeline::stats::{ColocalizeArtifacts, DomainArtifacts, SpatialStatsArtifacts};
-use crate::pipeline::{GridMapping, build_height_spec, percentile_from_sorted};
+use crate::pipeline::{
+    GridMapping, build_height_spec, normalize_for_contours, percentile_from_sorted,
+};
 
 pub(crate) fn write_per_gene_signal_webps(
     args: &RunArgs,
@@ -35,10 +36,10 @@ pub(crate) fn write_per_gene_signal_webps(
             signal_dense.clone()
         };
 
-        let mesh_domain =
-            SpatialDomain::new(grid.nx, grid.ny, grid.origin_x, grid.origin_y, 1.0, 1.0)?;
-        let dense_field = ScalarField::new(mesh_domain, &signal_for_image)?;
-        let mapped: Vec<f32> = build_heights(&dense_field, height_spec)?;
+        let mut mapped = normalize_for_contours(&signal_for_image, height_spec);
+        for value in &mut mapped {
+            *value = height_spec.z_offset + height_spec.z_scale * *value;
+        }
         let (vmin, vmax) = robust_range(&mapped, 0.5, 99.5);
         let denom = (vmax - vmin).max(1e-6);
         let mut t_map = vec![0.0_f32; grid.nx * grid.ny];
@@ -99,6 +100,10 @@ pub(crate) fn write_per_gene_signal_webps(
         for y in 0..grid.ny {
             for x in 0..grid.nx {
                 let i = y * grid.nx + x;
+                if !signal_for_image[i].is_finite() {
+                    rgb[i * 3..i * 3 + 3].copy_from_slice(&[20, 20, 24]);
+                    continue;
+                }
                 let t = t_map[i];
                 let zero_cross = args.signal == SignalKind::Laplacian
                     && args.laplacian_viz != LaplacianVizMode::Diverging
@@ -280,7 +285,7 @@ fn gaussian_blur_2d(src: &[f32], nx: usize, ny: usize, sigma: f32) -> Vec<f32> {
     if sigma <= 0.0 || nx == 0 || ny == 0 || src.is_empty() {
         return src.to_vec();
     }
-    let radius = (sigma * 3.0).ceil() as usize;
+    let radius = ((sigma * 3.0).ceil() as usize).min(nx.max(ny));
     if radius == 0 {
         return src.to_vec();
     }
@@ -296,35 +301,42 @@ fn gaussian_blur_2d(src: &[f32], nx: usize, ny: usize, sigma: f32) -> Vec<f32> {
         *w /= sum.max(1e-12);
     }
 
-    let mut tmp = vec![0.0_f32; src.len()];
+    // Separable convolution of both the observed values and their support.
+    let mut tmp = vec![(0.0_f32, 0.0_f32); src.len()];
     for y in 0..ny {
         for x in 0..nx {
-            let mut acc = 0.0_f32;
-            for (k, &w) in kernel.iter().enumerate() {
+            let mut sum = 0.0_f32;
+            let mut support = 0.0_f32;
+            for (k, &weight) in kernel.iter().enumerate() {
                 let off = k as isize - radius as isize;
-                let xx = (x as isize + off).clamp(0, nx.saturating_sub(1) as isize) as usize;
-                let v = src[y * nx + xx];
-                if v.is_finite() {
-                    acc += v * w;
+                let xx = (x as isize + off).clamp(0, nx as isize - 1) as usize;
+                let value = src[y * nx + xx];
+                if value.is_finite() {
+                    sum += value * weight;
+                    support += weight;
                 }
             }
-            tmp[y * nx + x] = acc;
+            tmp[y * nx + x] = (sum, support);
         }
     }
 
-    let mut out = vec![0.0_f32; src.len()];
+    let mut out = vec![f32::NAN; src.len()];
     for y in 0..ny {
         for x in 0..nx {
-            let mut acc = 0.0_f32;
-            for (k, &w) in kernel.iter().enumerate() {
-                let off = k as isize - radius as isize;
-                let yy = (y as isize + off).clamp(0, ny.saturating_sub(1) as isize) as usize;
-                let v = tmp[yy * nx + x];
-                if v.is_finite() {
-                    acc += v * w;
-                }
+            let index = y * nx + x;
+            if !src[index].is_finite() {
+                continue;
             }
-            out[y * nx + x] = acc;
+            let mut sum = 0.0_f32;
+            let mut support = 0.0_f32;
+            for (k, &weight) in kernel.iter().enumerate() {
+                let off = k as isize - radius as isize;
+                let yy = (y as isize + off).clamp(0, ny as isize - 1) as usize;
+                let (row_sum, row_support) = tmp[yy * nx + x];
+                sum += row_sum * weight;
+                support += row_support * weight;
+            }
+            out[index] = sum / support;
         }
     }
     out

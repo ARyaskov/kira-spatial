@@ -238,3 +238,70 @@ fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
     assert_eq!(stats["n_valid"], 4);
     assert!((stats["global_moran_i"].as_f64().unwrap() + 1.0).abs() < 1e-8);
 }
+
+#[test]
+fn mesh_and_contours_share_observation_mask_and_height_mapping() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    write_checkerboard_matrix(&fixture.0);
+
+    for (label, qc, expected_indices) in [("all", "0", 6), ("qc", "1", 0)] {
+        let out = fixture.0.join(label);
+        let command = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--h5"])
+            .arg(fixture.0.join("matrix.h5"))
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                "A",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--normalization",
+                "minmax",
+                "--extended",
+                "--contour-levels",
+                "0.5",
+                "--z-scale",
+                "20",
+                "--min-counts",
+                qc,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            command.status.success(),
+            "{}",
+            String::from_utf8_lossy(&command.stderr)
+        );
+        let mesh: Value =
+            serde_json::from_slice(&fs::read(out.join("mesh.k3d.json")).unwrap()).unwrap();
+        assert_eq!(mesh["index_count"], expected_indices);
+        let contour = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("polylines.level_")
+                    && path.extension().is_some_and(|ext| ext == "json")
+            })
+            .unwrap();
+        let contour: Value = serde_json::from_slice(&fs::read(contour).unwrap()).unwrap();
+        assert_eq!(contour["level"], 0.5);
+        let lines = contour["polylines"].as_array().unwrap();
+        if expected_indices == 0 {
+            assert!(lines.is_empty());
+        } else {
+            assert!(!lines.is_empty());
+            for line in lines {
+                for point in line["points"].as_array().unwrap() {
+                    assert_eq!(point[2], 10.0);
+                }
+            }
+        }
+    }
+}

@@ -173,6 +173,28 @@ impl GridMapping {
     }
 
     pub(crate) fn scatter_to_dense(&self, sparse: &[f32]) -> Result<Vec<f32>, OrchestratorError> {
+        self.scatter(sparse, None, 0.0)
+    }
+
+    pub(crate) fn scatter_observed(
+        &self,
+        sparse: &[f32],
+        valid: &[bool],
+    ) -> Result<Vec<f32>, OrchestratorError> {
+        if valid.len() != sparse.len() {
+            return Err(OrchestratorError::InvalidInput(
+                "signal and validity mask lengths differ",
+            ));
+        }
+        self.scatter(sparse, Some(valid), f32::NAN)
+    }
+
+    fn scatter(
+        &self,
+        sparse: &[f32],
+        valid: Option<&[bool]>,
+        missing: f32,
+    ) -> Result<Vec<f32>, OrchestratorError> {
         if sparse.len() != self.rows.len() {
             return Err(OrchestratorError::InvalidInput(
                 "sparse field length mismatches spatial domain",
@@ -184,12 +206,21 @@ impl GridMapping {
                 let gx = (self.cols[i] - self.min_col) as usize;
                 let gy = (self.rows[i] - self.min_row) as usize;
                 let idx = gy * self.nx + gx;
-                (idx, sanitize(sparse[i]))
+                let value = if valid.is_none_or(|mask| mask[i]) {
+                    sanitize(sparse[i])
+                } else {
+                    missing
+                };
+                (idx, value)
             })
             .collect();
 
         mapped.par_sort_unstable_by_key(|(idx, _)| *idx);
-        let mut dense = vec![0.0_f32; self.nx * self.ny];
+        let n_cells = self
+            .nx
+            .checked_mul(self.ny)
+            .ok_or(OrchestratorError::InvalidInput("grid dimensions overflow"))?;
+        let mut dense = vec![missing; n_cells];
         let mut prev = None::<usize>;
         for (idx, value) in mapped {
             if prev == Some(idx) {

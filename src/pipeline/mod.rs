@@ -16,7 +16,7 @@ use load::{compute_signal_dense_from_dataset, compute_signal_dense_from_feature_
 use render::{render_outputs, resolve_contour_levels};
 
 pub(crate) use grid::GridMapping;
-pub(crate) use signal::{build_height_spec, percentile_from_sorted};
+pub(crate) use signal::{build_height_spec, normalize_for_contours, percentile_from_sorted};
 
 pub(crate) fn run_pipeline(args: RunArgs) -> Result<(), OrchestratorError> {
     let t_total = Instant::now();
