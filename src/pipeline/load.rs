@@ -17,6 +17,7 @@ use crate::pipeline::stats::{
 /// co-localization artifacts computed on the normalized fields.
 pub(crate) struct LoadedSignal {
     pub(crate) analysis_input_digest: String,
+    pub(crate) source_xy_units: &'static str,
     pub(crate) grid: GridMapping,
     pub(crate) signal_dense: Vec<f32>,
     pub(crate) per_gene_signal_dense: Vec<(String, Vec<f32>)>,
@@ -25,7 +26,13 @@ pub(crate) struct LoadedSignal {
     pub(crate) coloc: Option<ColocalizeArtifacts>,
 }
 
-type CoarsenedFields = (GridMapping, Vec<bool>, Option<Vec<f32>>, Vec<Vec<f32>>);
+type CoarsenedFields = (
+    GridMapping,
+    Vec<bool>,
+    Option<Vec<f32>>,
+    Vec<Vec<f32>>,
+    Vec<u32>,
+);
 
 /// Coarsen during analysis using measured tissue bins only.
 fn apply_bin_aggregate(
@@ -107,7 +114,13 @@ fn apply_bin_aggregate(
         n_coarse,
         assign.len()
     );
-    Ok((coarse_grid, coarse_valid, coarse_libsize, coarse_per_gene))
+    Ok((
+        coarse_grid,
+        coarse_valid,
+        coarse_libsize,
+        coarse_per_gene,
+        assign,
+    ))
 }
 
 pub(crate) fn compute_signal_dense_from_dataset(
@@ -155,6 +168,7 @@ pub(crate) fn compute_signal_dense_from_dataset(
         libsize,
         csr_bytes,
         Some(dataset.metadata_json()),
+        dataset.observation_barcodes(),
     );
     log_timing("dataset_path_total", t_total);
     result
@@ -265,6 +279,7 @@ pub(crate) fn compute_signal_dense_from_feature_slice(
         loaded.library_sizes,
         0,
         None,
+        None,
     )
 }
 
@@ -275,6 +290,7 @@ fn analyze(
     libsize: Option<Vec<f32>>,
     resident_csr: usize,
     metadata: Option<&serde_json::Value>,
+    barcodes: Option<&[String]>,
 ) -> Result<LoadedSignal, OrchestratorError> {
     let analysis_input_digest =
         super::manifest::analysis_input_digest(io_domain, &per_gene, libsize.as_deref());
@@ -308,14 +324,24 @@ fn analyze(
         normalize(&mut per_gene, libsize.as_deref())?;
     }
     let (grid, mut valid, libsize, mut per_gene) = if args.bin_aggregate > 1 {
-        apply_bin_aggregate(
+        let (coarse, mask, totals, fields, assignment) = apply_bin_aggregate(
             &grid,
             &valid,
             libsize.as_deref(),
             &per_gene,
             args,
             resident_csr,
-        )?
+        )?;
+        if args.export_observations {
+            super::observations::write_sources(
+                &args.out_dir,
+                io_domain,
+                barcodes,
+                &coarse,
+                &assignment,
+            )?;
+        }
+        (coarse, mask, totals, fields)
     } else {
         (grid, valid, libsize, per_gene)
     };
@@ -393,15 +419,28 @@ fn analyze(
         .collect();
     let (stats, domains, coloc) =
         build_extras(&panel, analysis.as_ref(), &grid, args, &per_gene_ref)?;
-    Ok(LoadedSignal {
+    let loaded = LoadedSignal {
         analysis_input_digest,
+        source_xy_units: super::observations::coordinate_units(io_domain),
         grid,
         signal_dense,
         per_gene_signal_dense,
         stats,
         domains,
         coloc,
-    })
+    };
+    if args.export_observations {
+        super::observations::write_observations(
+            args,
+            &loaded,
+            io_domain,
+            barcodes,
+            &valid,
+            analysis.as_ref(),
+            panel.values(),
+        )?;
+    }
+    Ok(loaded)
 }
 
 fn check_analysis_budget(
@@ -533,7 +572,7 @@ mod tests {
             (BinAggregation::SumCounts, 9.0),
         ] {
             args.bin_aggregation = mode;
-            let (_, valid, totals, values) = apply_bin_aggregate(
+            let (_, valid, totals, values, _) = apply_bin_aggregate(
                 &grid,
                 &[true, false, true, true],
                 Some(&[10.0, 1000.0, 50.0, 5.0]),

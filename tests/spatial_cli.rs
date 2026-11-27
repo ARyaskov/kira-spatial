@@ -163,7 +163,15 @@ fn cached_binary_preserves_analysis_output() {
             .arg(input)
             .arg("--out-dir")
             .arg(&out)
-            .args(["--genes", "A", "--normalize", "none", "--signal", "raw"])
+            .args([
+                "--genes",
+                "A",
+                "--normalize",
+                "none",
+                "--signal",
+                "raw",
+                "--export-observations",
+            ])
             .output()
             .unwrap();
         assert!(
@@ -187,7 +195,11 @@ fn cached_binary_preserves_analysis_output() {
         let digest = manifest["input"]["analysis_input_digest"].as_str().unwrap();
         assert!(digest.starts_with("blake3:"));
         assert_eq!(digest.len(), 71);
-        (image, digest.to_owned())
+        (
+            image,
+            digest.to_owned(),
+            fs::read(artifact(&out, "observations.tsv")).unwrap(),
+        )
     };
     let direct = run(&matrix, "direct");
     assert_eq!(direct, run(&binary, "cached"));
@@ -279,6 +291,7 @@ fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
                 "--spatial-stats",
                 "--stats-permutations",
                 "19",
+                "--export-observations",
             ])
             .output()
             .unwrap();
@@ -288,6 +301,13 @@ fn feature_slice_reuses_total_umis_and_preserves_known_zero_features() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(artifact(&out_dir, "gene.id_zero.webp").is_file());
+        let observations = fs::read_to_string(artifact(&out_dir, "observations.tsv")).unwrap();
+        assert!(
+            observations
+                .lines()
+                .skip(1)
+                .any(|row| row.starts_with("bin:0:0\t\t0\t0\t"))
+        );
         fs::read(artifact(&out_dir, "spatial_stats.json")).unwrap()
     };
     let fresh = run("fresh");
@@ -1158,4 +1178,119 @@ fn moran_cluster_image_distinguishes_all_four_quadrants() {
     }
     assert_eq!(map.get_pixel(10, 10).0, [41, 41, 46]);
     assert!(artifact(&out, "spatial.local_moran_z.webp").is_file());
+}
+
+#[test]
+fn observation_export_keeps_barcodes_missing_values_and_aggregation_membership() {
+    let _fixture_lock = HDF5_FIXTURE.lock().unwrap();
+    let fixture = FixtureDir::new();
+    let root = &fixture.0;
+    write_checkerboard_matrix(root);
+    fs::write(
+        root.join("spatial/tissue_positions.csv"),
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n\
+         b1,1,0,0,10,10\nb2,1,0,1,10,20\nb3,1,1,0,20,10\nb4,0,1,1,20,20\n",
+    )
+    .unwrap();
+    let run = |name: &str, factor: &str| {
+        let out = root.join(name);
+        let output = Command::new(env!("CARGO_BIN_EXE_kira-spatial"))
+            .args(["run", "--input"])
+            .arg(root.join("matrix.h5"))
+            .arg("--out-dir")
+            .arg(&out)
+            .args([
+                "--genes",
+                "A",
+                "--signal",
+                "raw",
+                "--normalize",
+                "none",
+                "--spatial-stats",
+                "--stats-scope",
+                "local",
+                "--stats-permutations",
+                "19",
+                "--domains",
+                "--bin-aggregate",
+                factor,
+                "--bin-aggregation",
+                "sum-counts",
+                "--export-observations",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    };
+    let read_table = |out: &Path, name: &str| {
+        let text = fs::read_to_string(artifact(out, name)).unwrap();
+        let mut lines = text.lines();
+        let header: Vec<_> = lines.next().unwrap().split('\t').collect();
+        lines
+            .map(|line| {
+                let values: Vec<_> = line.split('\t').collect();
+                assert_eq!(header.len(), values.len(), "row width for {line}");
+                header
+                    .iter()
+                    .zip(values)
+                    .map(|(&key, value)| (key.to_owned(), value.to_owned()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let native = run("native_table", "1");
+    let rows = read_table(&native, "observations.tsv");
+    assert_eq!(rows.len(), 4);
+    let b1 = rows.iter().find(|row| row["analysis_id"] == "b1").unwrap();
+    assert_eq!(b1["barcode"], "b1");
+    assert_eq!(b1["source_x"], "10");
+    assert_eq!(b1["surface_signal"], "1");
+    assert_eq!(b1["signal:A"], "1");
+    assert!(b1["local_moran_q"].parse::<f32>().is_ok());
+    assert!(b1["domain"].parse::<u32>().is_ok());
+    let b2 = rows.iter().find(|row| row["analysis_id"] == "b2").unwrap();
+    assert_eq!(b2["signal:A"], "0");
+    let b4 = rows.iter().find(|row| row["analysis_id"] == "b4").unwrap();
+    assert_eq!(b4["valid"], "false");
+    for field in [
+        "surface_signal",
+        "local_moran_z",
+        "local_moran_q",
+        "getis_gstar_q",
+        "domain",
+        "signal:A",
+    ] {
+        assert_eq!(b4[field], "");
+    }
+
+    let coarse = run("coarse_table", "2");
+    let rows = read_table(&coarse, "observations.tsv");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["analysis_id"], "bin:0:0");
+    assert_eq!(rows[0]["analysis_x"], "0.5");
+    assert_eq!(rows[0]["source_x"], "");
+    assert_eq!(rows[0]["signal:A"], "1");
+    assert_eq!(rows[0]["local_moran_q"], "");
+    assert_eq!(rows[0]["getis_gstar_q"], "");
+
+    let sources = read_table(&coarse, "observation_sources.tsv");
+    assert_eq!(sources.len(), 4);
+    assert!(sources.iter().all(|row| row["analysis_id"] == "bin:0:0"));
+    let b4 = sources.iter().find(|row| row["source_id"] == "b4").unwrap();
+    assert_eq!(b4["in_tissue"], "false");
+    let run: Value = serde_json::from_slice(&fs::read(coarse.join("run.json")).unwrap()).unwrap();
+    assert_eq!(run["input"]["source_xy_units"], "full-resolution-pixel");
+    assert_eq!(
+        run["geometry"]["observations"]["analysis_xy_units"],
+        "grid-index"
+    );
+    assert_eq!(
+        run["geometry"]["observations"]["source_mapping"],
+        "observation_sources.tsv"
+    );
 }

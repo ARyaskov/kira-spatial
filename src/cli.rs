@@ -87,6 +87,9 @@ pub(crate) struct RunArgs {
     /// Extended output mode: in addition to per-gene images, write mesh/contour/json artifacts.
     #[arg(long, default_value_t = false)]
     pub(crate) extended: bool,
+    /// Export numeric results and observation IDs in tab-separated tables.
+    #[arg(long)]
+    pub(crate) export_observations: bool,
     /// Laplacian visualization style for per-gene images.
     #[arg(long, value_enum, default_value = "diverging")]
     pub(crate) laplacian_viz: LaplacianVizMode,

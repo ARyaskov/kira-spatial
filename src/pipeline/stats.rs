@@ -424,11 +424,11 @@ fn moran_quadrants(
 }
 
 // Older core results omit adjacency weights when the estimate is undefined.
-fn lattice_weight_sum(
+pub(super) fn forward_offsets(
     index: &kcore::GridIndex,
     lattice: Lattice,
     radius: u32,
-) -> Result<f64, OrchestratorError> {
+) -> Vec<(i64, i64)> {
     let spec = index.spec();
     let reach_x = if lattice == Lattice::VisiumHex {
         radius.saturating_mul(2)
@@ -457,6 +457,15 @@ fn lattice_weight_sum(
             }
         }
     }
+    offsets
+}
+
+fn lattice_weight_sum(
+    index: &kcore::GridIndex,
+    lattice: Lattice,
+    radius: u32,
+) -> Result<f64, OrchestratorError> {
+    let offsets = forward_offsets(index, lattice, radius);
     let mut edges = 0_u64;
     for bin in 0..index.n_bins() {
         if !index.bin_is_valid(bin) {

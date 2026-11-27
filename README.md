@@ -79,6 +79,19 @@ high–high (red), low–low (blue), high–low (orange), or low–high (purple)
 The first term refers to the centered value at the bin and the second to
 its centered spatial lag. The permutation z-score has a separate image.
 
+Use `--export-observations` to save `observations.tsv` alongside the images.
+It contains each analysis bin's coordinates, QC validity, signals, local
+z-scores and q-values, significant Moran quadrant, and domain label when
+available. Empty fields represent missing values, and numeric zero is
+written as `0`. Domain labels are zero-based. With native bins,
+`analysis_id` is the original barcode when available, otherwise
+`bin:<array_row>:<array_col>`. Join on the barcode for native matrix runs.
+When bins are aggregated, `observation_sources.tsv` lists all original
+observations and the corresponding coarse `analysis_id`. Its `in_tissue`
+column records which original observations contributed to pooling, before
+coarse-bin QC. Both tables use tab separators with double-quoted text when
+needed. The manifest records analysis and source XY units.
+
 The run manifest records analysis_input_digest, a BLAKE3 digest of the
 coordinates, observation mask, selected values and any library totals
 before normalization and coarsening. It also records the locked library

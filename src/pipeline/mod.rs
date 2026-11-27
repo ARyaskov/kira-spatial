@@ -2,6 +2,7 @@ mod grid;
 mod load;
 mod manifest;
 mod normalize;
+mod observations;
 mod render;
 mod signal;
 pub(crate) mod stats;
@@ -67,6 +68,7 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
     };
     let load::LoadedSignal {
         analysis_input_digest,
+        source_xy_units,
         grid,
         signal_dense,
         per_gene_signal_dense,
@@ -75,11 +77,18 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
         coloc,
     } = loaded;
     source["analysis_input_digest"] = analysis_input_digest.into();
+    source["source_xy_units"] = source_xy_units.into();
     log_timing("load+signal", t_load_signal);
 
     let t_webp = Instant::now();
     let mut files = write_signal_webps(&args, &grid, &per_gene_signal_dense, &signal_dense)?;
     files.extend(manifest::write_coordinate_table(&args.out_dir, &grid)?);
+    if args.export_observations {
+        files.push(observations::OBSERVATIONS.to_owned());
+        if args.bin_aggregate > 1 {
+            files.push(observations::SOURCES.to_owned());
+        }
+    }
     log_timing("per_gene_webps", t_webp);
 
     if let Some(stats) = &stats {

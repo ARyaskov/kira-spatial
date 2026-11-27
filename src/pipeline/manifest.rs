@@ -159,6 +159,11 @@ pub(crate) fn write_run(
                 "distance_units": if hex.is_some() { "spot-spacing" } else { square_units },
                 "neighbor_step": grid.cell_step,
             },
+            "observations": args.export_observations.then(|| json!({
+                "table": super::observations::OBSERVATIONS,
+                "source_mapping": (args.bin_aggregate > 1).then_some(super::observations::SOURCES),
+                "analysis_xy_units": hex.map_or(square_units, |locations| locations.units),
+            })),
         },
         "contour_levels": contour_levels,
         "artifact_dir": artifact_dir,

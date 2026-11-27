@@ -85,6 +85,10 @@ impl GridMapping {
         (self.min_row, self.min_col)
     }
 
+    pub(crate) fn cell_at_observation(&self, bin: usize) -> (u32, u32, usize) {
+        (self.rows[bin], self.cols[bin], self.dense_indices[bin])
+    }
+
     pub(crate) fn from_io_domain(
         domain: &kira_spatial_io::SpatialDomain,
     ) -> Result<Self, OrchestratorError> {
