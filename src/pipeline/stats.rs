@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::cli::RunArgs;
 use crate::error::OrchestratorError;
-use crate::pipeline::grid::GridMapping;
+use crate::pipeline::grid::{AnalysisIndex, GridMapping};
 
 /// Global spatial-autocorrelation summary (serialized to `spatial_stats.json`).
 #[derive(Debug, Serialize)]
@@ -99,7 +99,7 @@ pub(crate) type AnalysisArtifacts = (
 /// normalized values aligned by gene name (used only for `--colocalize`).
 pub(crate) fn build_extras(
     core_gene: &kcore::Field<'_>,
-    core_domain: &kcore::SpatialDomain,
+    analysis: Option<&AnalysisIndex>,
     grid: &GridMapping,
     args: &RunArgs,
     per_gene: &[(&str, &[f32])],
@@ -108,18 +108,29 @@ pub(crate) fn build_extras(
         return Ok((None, None, None));
     }
 
+    let index = &analysis
+        .ok_or(OrchestratorError::InvalidInput(
+            "spatial analyses require a grid index",
+        ))?
+        .grid;
     let stats = if args.spatial_stats {
-        Some(compute_spatial_stats(core_gene, core_domain, grid, args)?)
+        Some(compute_spatial_stats(core_gene, index, grid, args)?)
     } else {
         None
     };
     let domains = if args.domains {
-        Some(compute_domains(core_gene, core_domain, grid, args)?)
+        Some(compute_domains(core_gene, index, grid, args)?)
     } else {
         None
     };
     let coloc = if args.colocalize.is_some() {
-        Some(compute_colocalize(core_domain, grid, args, per_gene)?)
+        Some(compute_colocalize(
+            core_gene.domain(),
+            index,
+            grid,
+            args,
+            per_gene,
+        )?)
     } else {
         None
     };
@@ -128,6 +139,7 @@ pub(crate) fn build_extras(
 
 fn compute_colocalize(
     core_domain: &kcore::SpatialDomain,
+    index: &kcore::GridIndex,
     grid: &GridMapping,
     args: &RunArgs,
     per_gene: &[(&str, &[f32])],
@@ -153,7 +165,6 @@ fn compute_colocalize(
 
     let fa = kcore::Field::new(core_domain, va.to_vec())?;
     let fb = kcore::Field::new(core_domain, vb.to_vec())?;
-    let gi = kcore::GridIndex::build(core_domain)?;
     let cfg = kcore::SpatialStatsConfig {
         neighbor_radius: args.neighbor_radius.max(1),
         ..kcore::SpatialStatsConfig::default()
@@ -161,7 +172,7 @@ fn compute_colocalize(
     let res = kcore::compute_bivariate_moran_inference(
         &fa,
         &fb,
-        &gi,
+        index,
         cfg,
         kcore::MoranInferenceConfig {
             permutations: args.stats_permutations,
@@ -209,22 +220,21 @@ fn compute_colocalize(
 
 fn compute_spatial_stats(
     core_gene: &kcore::Field<'_>,
-    core_domain: &kcore::SpatialDomain,
+    index: &kcore::GridIndex,
     grid: &GridMapping,
     args: &RunArgs,
 ) -> Result<SpatialStatsArtifacts, OrchestratorError> {
-    let gi = kcore::GridIndex::build(core_domain)?;
     let cfg = kcore::SpatialStatsConfig::default();
     let inf = kcore::compute_moran_inference(
         core_gene,
-        &gi,
+        index,
         cfg,
         kcore::MoranInferenceConfig {
             permutations: args.stats_permutations,
             seed: args.stats_seed,
         },
     )?;
-    let getis = kcore::compute_getis_ord_gstar_local(core_gene, &gi, cfg)?;
+    let getis = kcore::compute_getis_ord_gstar_local(core_gene, index, cfg)?;
 
     // Count locally significant bins (BH-q < 0.05) across both statistics.
     let moran_q = inf.local_q_value.values();
@@ -264,15 +274,14 @@ fn compute_spatial_stats(
 
 fn compute_domains(
     core_gene: &kcore::Field<'_>,
-    core_domain: &kcore::SpatialDomain,
+    index: &kcore::GridIndex,
     grid: &GridMapping,
     args: &RunArgs,
 ) -> Result<DomainArtifacts, OrchestratorError> {
-    let gi = kcore::GridIndex::build(core_domain)?;
     // Queen (8-neighbour) spatial adjacency, symmetric, tissue bins only.
     let graph = kcore::build_grid_adjacency(
-        &gi,
-        core_domain,
+        index,
+        core_gene.domain(),
         kcore::GridAdjacency::Eight,
         false,
         true,

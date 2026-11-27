@@ -5,7 +5,7 @@ use kira_spatial_io::{BinsCsr, Dataset};
 
 use crate::cli::{BinAggregation, NormalizeMode, RunArgs, SignalKind};
 use crate::error::OrchestratorError;
-use crate::pipeline::grid::GridMapping;
+use crate::pipeline::grid::{AnalysisIndex, GridMapping};
 use crate::pipeline::log_timing;
 use crate::pipeline::signal::{compute_signal, find_gene_id};
 
@@ -201,6 +201,13 @@ fn analyze(
     }
     let core_domain = grid.to_core_domain_with_mask(&valid)?;
 
+    let needs_index = args.signal != SignalKind::Raw
+        || args.spatial_stats
+        || args.domains
+        || args.colocalize.is_some();
+    let analysis = needs_index
+        .then(|| AnalysisIndex::new(&core_domain))
+        .transpose()?;
     let panel = crate::pipeline::normalize::aggregate_panel(&per_gene, &valid, args.panel)?;
     let panel = kcore::Field::new(&core_domain, panel)?;
     let per_gene_fields = per_gene
@@ -211,7 +218,7 @@ fn analyze(
     let transform = |field, reference| {
         compute_signal(
             args.signal,
-            &core_domain,
+            analysis.as_ref(),
             field,
             reference,
             args.pre_smooth_sigma,
@@ -241,7 +248,8 @@ fn analyze(
         .map(String::as_str)
         .zip(per_gene.iter().map(Vec::as_slice))
         .collect();
-    let (stats, domains, coloc) = build_extras(&panel, &core_domain, &grid, args, &per_gene_ref)?;
+    let (stats, domains, coloc) =
+        build_extras(&panel, analysis.as_ref(), &grid, args, &per_gene_ref)?;
     Ok(LoadedSignal {
         grid,
         signal_dense,

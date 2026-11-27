@@ -102,31 +102,33 @@ pub(crate) fn find_gene_id(
     Ok(features[index].gene_id)
 }
 
+use super::grid::AnalysisIndex;
+
 pub(crate) fn compute_signal(
     signal: SignalKind,
-    domain: &kcore::SpatialDomain,
+    analysis: Option<&AnalysisIndex>,
     gene_field: &kcore::Field<'_>,
     other_field: Option<&kcore::Field<'_>>,
     pre_smooth_sigma: f32,
     fractal_window: u32,
 ) -> Result<Vec<f32>, OrchestratorError> {
-    match signal {
-        SignalKind::Raw => Ok(gene_field
+    if signal == SignalKind::Raw {
+        return Ok(gene_field
             .values()
             .par_iter()
             .copied()
             .map(sanitize)
-            .collect()),
+            .collect());
+    }
+    let AnalysisIndex { grid, tiles: plan } = analysis.ok_or(OrchestratorError::InvalidInput(
+        "spatial signal requires a grid index",
+    ))?;
+    match signal {
+        SignalKind::Raw => unreachable!("raw signal handled before grid setup"),
         SignalKind::Gradient | SignalKind::GradMag => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let grad = gene_field.gradient(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::GradientConfig::default(),
                 kcore::OpsConfig::default(),
             )?;
@@ -142,32 +144,20 @@ pub(crate) fn compute_signal(
                 .collect())
         }
         SignalKind::Laplacian => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
-            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let smoothed = maybe_presmooth(gene_field, grid, pre_smooth_sigma)?;
             let base = smoothed.as_ref().unwrap_or(gene_field);
             let lap = base.laplacian(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::LaplacianConfig::default(),
                 kcore::OpsConfig::default(),
             )?;
             Ok(lap.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::StructureTensor => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let st = gene_field.structure_tensor(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::StructureTensorConfig::default(),
                 kcore::OpsConfig::default(),
             )?;
@@ -180,58 +170,39 @@ pub(crate) fn compute_signal(
                 .collect())
         }
         SignalKind::Divergence => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
-            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let smoothed = maybe_presmooth(gene_field, grid, pre_smooth_sigma)?;
             let base = smoothed.as_ref().unwrap_or(gene_field);
             let div = base.divergence_of_gradient(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::EdgeMode::OneSided,
                 kcore::OpsConfig::default(),
             )?;
             Ok(div.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::Curl => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let curl = gene_field.curl_of_gradient(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::EdgeMode::OneSided,
                 kcore::OpsConfig::default(),
             )?;
             Ok(curl.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::DistanceTransform => {
-            let grid = kcore::GridIndex::build(domain)?;
             let dt = gene_field.distance_transform(
-                &grid,
+                grid,
                 kcore::DistanceThreshold::Quantile(0.5),
                 false,
             )?;
             Ok(dt.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::Curvature => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
-            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let smoothed = maybe_presmooth(gene_field, grid, pre_smooth_sigma)?;
             let base = smoothed.as_ref().unwrap_or(gene_field);
             let curv = base.boundary_curvature(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::EdgeMode::OneSided,
                 1e-6,
                 kcore::OpsConfig::default(),
@@ -239,22 +210,16 @@ pub(crate) fn compute_signal(
             Ok(curv.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::HessianRidge | SignalKind::HessianValley => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let feature = match signal {
                 SignalKind::HessianRidge => kcore::HessianFeature::Ridge,
                 SignalKind::HessianValley => kcore::HessianFeature::Valley,
                 _ => unreachable!(),
             };
-            let smoothed = maybe_presmooth(gene_field, &grid, pre_smooth_sigma)?;
+            let smoothed = maybe_presmooth(gene_field, grid, pre_smooth_sigma)?;
             let base = smoothed.as_ref().unwrap_or(gene_field);
             let h = base.hessian_feature(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::HessianConfig {
                     edge_mode: kcore::EdgeMode::OneSided,
                     feature,
@@ -264,9 +229,8 @@ pub(crate) fn compute_signal(
             Ok(h.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::FractalDimension => {
-            let grid = kcore::GridIndex::build(domain)?;
             let frac = gene_field.fractal_dimension(
-                &grid,
+                grid,
                 kcore::FractalDimensionConfig {
                     threshold: kcore::DistanceThreshold::Quantile(0.5),
                     include_masked: false,
@@ -286,9 +250,8 @@ pub(crate) fn compute_signal(
                 .collect())
         }
         SignalKind::Skeletonization => {
-            let grid = kcore::GridIndex::build(domain)?;
             let sk = gene_field.skeletonize(
-                &grid,
+                grid,
                 kcore::SkeletonConfig {
                     threshold: kcore::DistanceThreshold::Quantile(0.5),
                     include_masked: false,
@@ -304,15 +267,9 @@ pub(crate) fn compute_signal(
                 .collect())
         }
         SignalKind::Diffusion => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let out = gene_field.diffuse(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::DiffusionConfig {
                     alpha: 0.2,
                     steps: 8,
@@ -323,15 +280,9 @@ pub(crate) fn compute_signal(
             Ok(out.values().par_iter().copied().map(sanitize).collect())
         }
         SignalKind::MultiscaleLog => {
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let log = gene_field.multiscale_log(
-                &grid,
-                &plan,
+                grid,
+                plan,
                 &[1, 2, 4, 8],
                 kcore::MultiScaleLogConfig::default(),
             )?;
@@ -352,16 +303,10 @@ pub(crate) fn compute_signal(
             let other = other_field.ok_or(OrchestratorError::InvalidInput(
                 "cross-gradient requires two fields (provide at least two values in --genes)",
             ))?;
-            let grid = kcore::GridIndex::build(domain)?;
-            let plan = kcore::TilePlan::new(
-                grid.spec().width,
-                grid.spec().height,
-                kcore::TileOrder::RowMajor,
-            )?;
             let cg = gene_field.cross_gradient(
                 other,
-                &grid,
-                &plan,
+                grid,
+                plan,
                 kcore::EdgeMode::OneSided,
                 kcore::OpsConfig::default(),
             )?;

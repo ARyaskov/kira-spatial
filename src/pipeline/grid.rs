@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use kira_spatial_core as kcore;
-use rayon::prelude::*;
 
 use crate::error::OrchestratorError;
 
@@ -13,11 +12,26 @@ fn sanitize(v: f32) -> f32 {
     }
 }
 
+pub(crate) struct AnalysisIndex {
+    pub(crate) grid: kcore::GridIndex,
+    pub(crate) tiles: kcore::TilePlan,
+}
+
+impl AnalysisIndex {
+    pub(crate) fn new(domain: &kcore::SpatialDomain) -> Result<Self, OrchestratorError> {
+        let grid = kcore::GridIndex::build(domain)?;
+        let spec = grid.spec();
+        let tiles = kcore::TilePlan::new(spec.width, spec.height, kcore::TileOrder::RowMajor)?;
+        Ok(Self { grid, tiles })
+    }
+}
+
 pub(crate) struct GridMapping {
     rows: Vec<u32>,
     cols: Vec<u32>,
     min_row: u32,
     min_col: u32,
+    dense_indices: Vec<usize>,
     pub(crate) nx: usize,
     pub(crate) ny: usize,
     pub(crate) origin_x: f32,
@@ -66,11 +80,13 @@ impl GridMapping {
             .and_then(|d| d.checked_add(1))
             .ok_or(OrchestratorError::InvalidInput("invalid grid_row range"))?;
 
+        let dense_indices = dense_indices(rows, cols, min_row, min_col, nx_u32 as usize)?;
         Ok(Self {
             rows: rows.clone(),
             cols: cols.clone(),
             min_row,
             min_col,
+            dense_indices,
             nx: nx_u32 as usize,
             ny: ny_u32 as usize,
             origin_x: min_col as f32,
@@ -159,11 +175,13 @@ impl GridMapping {
             assign[i] = idx;
         }
         let n_coarse = crows.len();
+        let dense_indices = dense_indices(&crows, &ccols, 0, 0, cnx)?;
         let coarse = GridMapping {
             rows: crows,
             cols: ccols,
             min_row: 0,
             min_col: 0,
+            dense_indices,
             nx: cnx,
             ny: cny,
             origin_x: 0.0,
@@ -200,38 +218,44 @@ impl GridMapping {
                 "sparse field length mismatches spatial domain",
             ));
         }
-        let mut mapped: Vec<(usize, f32)> = (0..sparse.len())
-            .into_par_iter()
-            .map(|i| {
-                let gx = (self.cols[i] - self.min_col) as usize;
-                let gy = (self.rows[i] - self.min_row) as usize;
-                let idx = gy * self.nx + gx;
-                let value = if valid.is_none_or(|mask| mask[i]) {
-                    sanitize(sparse[i])
-                } else {
-                    missing
-                };
-                (idx, value)
-            })
-            .collect();
-
-        mapped.par_sort_unstable_by_key(|(idx, _)| *idx);
         let n_cells = self
             .nx
             .checked_mul(self.ny)
             .ok_or(OrchestratorError::InvalidInput("grid dimensions overflow"))?;
         let mut dense = vec![missing; n_cells];
-        let mut prev = None::<usize>;
-        for (idx, value) in mapped {
-            if prev == Some(idx) {
-                return Err(OrchestratorError::InvalidInput(
-                    "multiple bins map to the same grid cell",
-                ));
+        for (bin, (&index, &value)) in self.dense_indices.iter().zip(sparse).enumerate() {
+            if valid.is_none_or(|mask| mask[bin]) {
+                dense[index] = sanitize(value);
             }
-            dense[idx] = value;
-            prev = Some(idx);
         }
 
         Ok(dense)
     }
+}
+
+fn dense_indices(
+    rows: &[u32],
+    cols: &[u32],
+    min_row: u32,
+    min_col: u32,
+    width: usize,
+) -> Result<Vec<usize>, OrchestratorError> {
+    let indices = rows
+        .iter()
+        .zip(cols)
+        .map(|(&row, &col)| {
+            ((row - min_row) as usize)
+                .checked_mul(width)
+                .and_then(|offset| offset.checked_add((col - min_col) as usize))
+                .ok_or(OrchestratorError::InvalidInput("grid dimensions overflow"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut sorted = indices.clone();
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(OrchestratorError::InvalidInput(
+            "multiple bins map to the same grid cell",
+        ));
+    }
+    Ok(indices)
 }
