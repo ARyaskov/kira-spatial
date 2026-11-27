@@ -36,12 +36,18 @@ pub(crate) fn render_outputs(
 
     let dense_field = ScalarField::new(mesh_domain, signal_dense)?;
     let t_mesh = Instant::now();
-    if !args.write_obj_ply && signal_dense.iter().all(|value| value.is_finite()) {
-        let heights = build_heights(&dense_field, height_spec)?;
-        if heights.iter().any(|height| !height.is_finite()) {
-            return Err(OrchestratorError::InvalidInput(
-                "height transform overflowed",
-            ));
+    let stream_masked = cfg!(kira_spatial_local_crates);
+    if !args.write_obj_ply && (stream_masked || signal_dense.iter().all(|value| value.is_finite()))
+    {
+        let mut heights = build_heights(&dense_field, height_spec)?;
+        for (height, &signal) in heights.iter_mut().zip(signal_dense) {
+            if !signal.is_finite() {
+                *height = f32::NAN;
+            } else if !height.is_finite() {
+                return Err(OrchestratorError::InvalidInput(
+                    "height transform overflowed",
+                ));
+            }
         }
         build_heightmap_mesh_to_k3d(
             &ScalarField::new(mesh_domain, &heights)?,
