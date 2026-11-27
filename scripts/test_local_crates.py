@@ -1,6 +1,7 @@
 """Build the CLI or run its tests against the four adjacent library checkouts."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,30 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+
+
+def source_revision(package: Path) -> dict[str, str]:
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", "-C", str(package), *args])
+
+    revision = git("rev-parse", "HEAD").decode().strip()
+    # Hash the package's actual source files, including working-tree edits.
+    tracked = git("ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                  "--", "Cargo.toml", "build.rs", "src").split(b"\0")
+    digest = hashlib.sha256()
+    for name in sorted(set(tracked) - {b""}):
+        path = package / os.fsdecode(name)
+        digest.update(len(name).to_bytes(8, "little"))
+        digest.update(name)
+        if path.is_file():
+            digest.update(b"1")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        else:
+            digest.update(b"0")
+    repository = Path(os.fsdecode(git("rev-parse", "--show-toplevel").strip()))
+    if repository != package:
+        digest.update(hashlib.sha256((repository / "Cargo.toml").read_bytes()).digest())
+    return {"git_revision": revision, "source_sha256": digest.hexdigest()}
 
 
 def main() -> None:
@@ -22,13 +47,13 @@ def main() -> None:
         "kira-spatial-io": root.parent / "kira-spatial-io",
         "kira-spatial-3d": root.parent / "kira-spatial-3d" / "crates" / "kira-spatial-3d",
     }
+    revisions = {}
     for name, repository in siblings.items():
         if not (repository / "Cargo.toml").is_file():
             parser.error(f"{name} checkout is missing at {repository}")
-        revision = subprocess.check_output(
-            ["git", "-C", str(repository), "rev-parse", "--short", "HEAD"], text=True
-        ).strip()
-        print(f"{name}: {revision}", flush=True)
+        revisions[name] = source_revision(repository)
+        print(f"{name}: {revisions[name]['git_revision'][:7]}", flush=True)
+
 
     with tempfile.TemporaryDirectory(prefix="kira-spatial-local-") as scratch:
         workspace = Path(scratch)
@@ -44,6 +69,7 @@ def main() -> None:
 
         environment = os.environ.copy()
         environment["KIRA_SPATIAL_LOCAL_CRATES"] = "1"
+        environment["KIRA_SPATIAL_LIBRARY_REVISIONS"] = json.dumps(revisions, sort_keys=True)
         environment.setdefault("CARGO_TARGET_DIR", str(root / "target" / "local-crates"))
         cargo = ["cargo", "+1.100.0"]
         options = ["--config", str(config), "--manifest-path", str(workspace / "Cargo.toml")]

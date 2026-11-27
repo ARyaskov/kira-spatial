@@ -60,12 +60,13 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
 
     let t_load_signal = Instant::now();
     let input = crate::input::open(&args)?;
-    let source = manifest::describe_input(&args.input, &input);
+    let mut source = manifest::describe_input(&args.input, &input);
     let loaded = match input {
         Input::FeatureSlice(input) => compute_signal_dense_from_feature_slice(&args, &input)?,
         Input::Matrix(dataset) => compute_signal_dense_from_dataset(&args, &dataset)?,
     };
     let load::LoadedSignal {
+        analysis_input_digest,
         grid,
         signal_dense,
         per_gene_signal_dense,
@@ -73,6 +74,7 @@ pub(crate) fn run_pipeline(mut args: RunArgs) -> Result<(), OrchestratorError> {
         domains,
         coloc,
     } = loaded;
+    source["analysis_input_digest"] = analysis_input_digest.into();
     log_timing("load+signal", t_load_signal);
 
     let t_webp = Instant::now();

@@ -71,6 +71,12 @@ local tests only, or `observed` to skip permutations. The separate scopes
 and observed bivariate Moran use the sibling build. Available inference
 images are listed in `run.json`. Getis–Ord uses its analytical test.
 
+The run manifest records analysis_input_digest, a BLAKE3 digest of the
+coordinates, observation mask, selected values and any library totals
+before normalization and coarsening. It also records the locked library
+versions and registry checksums. The adjacent-checkout launcher records
+the Git revision and a SHA-256 digest of each library's source files.
+
 ## Initial Tumor Hypothesis Screening
 
 For an initial hypothesis about tumor biology, start with the following aggregate gene set:

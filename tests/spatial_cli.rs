@@ -171,9 +171,36 @@ fn cached_binary_preserves_analysis_output() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        fs::read(artifact(&out, "gene.A.webp")).unwrap()
+        let image = fs::read(artifact(&out, "gene.A.webp")).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join("run.json")).unwrap()).unwrap();
+        let libraries = manifest["build"]["libraries"].as_array().unwrap();
+        assert_eq!(libraries.len(), 4);
+        for lib in libraries {
+            if manifest["build"]["mode"] == "adjacent-checkouts" {
+                assert_eq!(lib["revision"]["git_revision"].as_str().unwrap().len(), 40);
+                assert_eq!(lib["revision"]["source_sha256"].as_str().unwrap().len(), 64);
+            } else {
+                assert_eq!(lib["checksum"].as_str().unwrap().len(), 64);
+            }
+        }
+        let digest = manifest["input"]["analysis_input_digest"].as_str().unwrap();
+        assert!(digest.starts_with("blake3:"));
+        assert_eq!(digest.len(), 71);
+        (image, digest.to_owned())
     };
-    assert_eq!(run(&matrix, "direct"), run(&binary, "cached"));
+    let direct = run(&matrix, "direct");
+    assert_eq!(direct, run(&binary, "cached"));
+    let original_size = fs::metadata(&matrix).unwrap().len();
+    {
+        let file = hdf5::File::open_rw(&matrix).unwrap();
+        file.dataset("matrix/data")
+            .unwrap()
+            .write(&[1_u32, 2, 1, 1])
+            .unwrap();
+    }
+    assert_eq!(fs::metadata(&matrix).unwrap().len(), original_size);
+    assert_ne!(direct.1, run(&matrix, "modified").1);
 }
 
 fn write_slice_group(group: &hdf5::Group, rows: &[u32], cols: &[u32], counts: &[u32]) {

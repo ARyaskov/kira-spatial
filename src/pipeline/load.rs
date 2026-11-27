@@ -16,6 +16,7 @@ use crate::pipeline::stats::{
 /// Result of the load+signal stage, including optional spatial-stats / domain /
 /// co-localization artifacts computed on the normalized fields.
 pub(crate) struct LoadedSignal {
+    pub(crate) analysis_input_digest: String,
     pub(crate) grid: GridMapping,
     pub(crate) signal_dense: Vec<f32>,
     pub(crate) per_gene_signal_dense: Vec<(String, Vec<f32>)>,
@@ -220,6 +221,8 @@ fn analyze(
     mut per_gene: Vec<Vec<f32>>,
     libsize: Option<Vec<f32>>,
 ) -> Result<LoadedSignal, OrchestratorError> {
+    let analysis_input_digest =
+        super::manifest::analysis_input_digest(io_domain, &per_gene, libsize.as_deref());
     let mut grid = GridMapping::from_io_domain(io_domain)?;
     grid.select_lattice(io_domain, args.topology)?;
     if grid.lattice == Lattice::VisiumHex && args.bin_aggregate > 1 {
@@ -326,6 +329,7 @@ fn analyze(
     let (stats, domains, coloc) =
         build_extras(&panel, analysis.as_ref(), &grid, args, &per_gene_ref)?;
     Ok(LoadedSignal {
+        analysis_input_digest,
         grid,
         signal_dense,
         per_gene_signal_dense,
