@@ -32,7 +32,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="kira-spatial-local-") as scratch:
         workspace = Path(scratch)
-        for name in ["Cargo.toml", "Cargo.lock"]:
+        for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
             shutil.copyfile(root / name, workspace / name)
         for name in ["src", "tests"]:
             shutil.copytree(root / name, workspace / name)
@@ -43,6 +43,7 @@ def main() -> None:
         config.write_text(f"[patch.crates-io]\n{patches}\n", encoding="utf-8")
 
         environment = os.environ.copy()
+        environment["KIRA_SPATIAL_LOCAL_CRATES"] = "1"
         environment.setdefault("CARGO_TARGET_DIR", str(root / "target" / "local-crates"))
         cargo = ["cargo", "+1.100.0"]
         options = ["--config", str(config), "--manifest-path", str(workspace / "Cargo.toml")]

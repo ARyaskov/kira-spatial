@@ -1,12 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use hdf5::types::TypeDescriptor;
-use hdf5::{File, Group};
-use kira_spatial_io::{CoordSystem, LoadConfig, SpatialDomain};
+use hdf5::File;
+#[cfg(kira_spatial_local_crates)]
+pub(crate) use kira_spatial_io::FeatureSlices as LoadedSlices;
+use kira_spatial_io::LoadConfig;
+#[cfg(not(kira_spatial_local_crates))]
+use kira_spatial_io::SpatialDomain;
+#[cfg(not(kira_spatial_local_crates))]
+use {hdf5::Group, hdf5::types::TypeDescriptor, kira_spatial_io::CoordSystem};
 
 use crate::error::OrchestratorError;
+#[cfg(not(kira_spatial_local_crates))]
 use crate::feature_key::{FeatureKey, resolve_feature};
 
+#[cfg(not(kira_spatial_local_crates))]
 pub(crate) struct LoadedSlices {
     pub(crate) domain: SpatialDomain,
     pub(crate) values: Vec<Vec<f32>>,
@@ -15,7 +22,8 @@ pub(crate) struct LoadedSlices {
 
 pub(crate) struct FeatureSliceInput {
     pub(crate) path: PathBuf,
-    pub(crate) file: File,
+    #[cfg(not(kira_spatial_local_crates))]
+    file: File,
 }
 
 pub(crate) fn detect_feature_slice(
@@ -39,10 +47,26 @@ pub(crate) fn detect_feature_slice(
         .link_exists("feature_slices")
         .then_some(FeatureSliceInput {
             path: candidate,
+            #[cfg(not(kira_spatial_local_crates))]
             file,
         }))
 }
 
+#[cfg(kira_spatial_local_crates)]
+pub(crate) fn load_slices(
+    input: &FeatureSliceInput,
+    genes: &[String],
+    require_library_sizes: bool,
+) -> Result<LoadedSlices, OrchestratorError> {
+    Ok(kira_spatial_io::load_feature_slices(
+        &input.path,
+        genes,
+        require_library_sizes,
+        LoadConfig::default(),
+    )?)
+}
+
+#[cfg(not(kira_spatial_local_crates))]
 pub(crate) fn load_slices(
     input: &FeatureSliceInput,
     genes: &[String],
@@ -112,10 +136,10 @@ pub(crate) fn load_slices(
         .collect::<Result<Vec<_>, OrchestratorError>>()?;
     let library_sizes = if require_library_sizes {
         let group = file.group("umis/total").map_err(|_| {
-            OrchestratorError::InvalidInput(
-                "feature slice normalization or count QC requires /umis/total; use --normalize log1p without count QC when unavailable",
-            )
-        })?;
+        OrchestratorError::InvalidInput(
+            "feature slice normalization or count QC requires /umis/total; use --normalize log1p without count QC when unavailable",
+        )
+    })?;
         Some(read_projected(&group, &coord_to_bin)?)
     } else {
         None
@@ -127,8 +151,10 @@ pub(crate) fn load_slices(
     })
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 type CoordinateIndex = Vec<((u32, u32), usize)>;
 
+#[cfg(not(kira_spatial_local_crates))]
 fn read_tissue_mask(group: &Group) -> Result<(SpatialDomain, CoordinateIndex), OrchestratorError> {
     let (row, col, mask) = read_triplets(group)?;
     let mut coordinates: Vec<_> = row
@@ -165,6 +191,7 @@ fn read_tissue_mask(group: &Group) -> Result<(SpatialDomain, CoordinateIndex), O
     Ok((domain, index))
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 fn index_domain(domain: &SpatialDomain) -> Result<CoordinateIndex, OrchestratorError> {
     let (Some(rows), Some(cols)) = (&domain.grid_row, &domain.grid_col) else {
         return Err(OrchestratorError::InvalidInput(
@@ -187,6 +214,7 @@ fn index_domain(domain: &SpatialDomain) -> Result<CoordinateIndex, OrchestratorE
     Ok(index)
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 fn read_projected(group: &Group, index: &CoordinateIndex) -> Result<Vec<f32>, OrchestratorError> {
     let (rows, cols, counts) = read_triplets(group)?;
     let mut out = vec![0.0_f32; index.len()];
@@ -199,8 +227,10 @@ fn read_projected(group: &Group, index: &CoordinateIndex) -> Result<Vec<f32>, Or
     Ok(out)
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 type Triplets = (Vec<u32>, Vec<u32>, Vec<u32>);
 
+#[cfg(not(kira_spatial_local_crates))]
 fn read_triplets(group: &Group) -> Result<Triplets, OrchestratorError> {
     let rows = read_unsigned(&group.dataset("row")?)?;
     let cols = read_unsigned(&group.dataset("col")?)?;
@@ -214,6 +244,7 @@ fn read_triplets(group: &Group) -> Result<Triplets, OrchestratorError> {
     Ok((rows, cols, data))
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 fn read_unsigned(dataset: &hdf5::Dataset) -> Result<Vec<u32>, OrchestratorError> {
     if dataset.ndim() != 1 {
         return Err(OrchestratorError::InvalidInputOwned(format!(
@@ -248,6 +279,7 @@ fn read_unsigned(dataset: &hdf5::Dataset) -> Result<Vec<u32>, OrchestratorError>
     }
 }
 
+#[cfg(not(kira_spatial_local_crates))]
 fn read_string_dataset_any(ds: &hdf5::Dataset) -> Result<Vec<String>, OrchestratorError> {
     if let Ok(vals) = ds.read_raw::<hdf5::types::VarLenUnicode>() {
         return Ok(vals.into_iter().map(|v| v.to_string()).collect());
