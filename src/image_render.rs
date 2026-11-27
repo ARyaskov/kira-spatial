@@ -600,7 +600,7 @@ pub(crate) fn write_spatial_stats_outputs(
         _ => "permutation inference unavailable".to_owned(),
     };
     eprintln!(
-        "[stats] global Moran's I = {:.4} ({inference}); Geary's C = {:.4}; locally significant bins (q<0.05) = {}",
+        "[stats] global Moran's I = {} ({inference}); Geary's C = {}; locally significant bins (q<0.05) = {}",
         stats
             .global
             .global_moran_i

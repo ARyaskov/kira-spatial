@@ -733,6 +733,7 @@ fn constant_fields_keep_graph_weights_and_report_undefined_estimates() {
                 .unwrap();
         let coloc: Value =
             serde_json::from_slice(&fs::read(artifact(&out, "colocalize.json")).unwrap()).unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Moran\u{27}s I = undefined"));
         assert!(stats["global_moran_i"].is_null());
         assert!(stats["global_geary_c"].is_null());
         assert!(coloc["global_bivariate_moran_r"].is_null());
