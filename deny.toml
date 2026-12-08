@@ -1,0 +1,7 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "Apache Arrow and Parquet 60.2.0 still require chrono. This advisory reports its maintenance status." },
+]
