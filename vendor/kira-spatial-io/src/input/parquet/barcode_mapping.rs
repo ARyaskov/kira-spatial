@@ -2,9 +2,16 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::path::Path;
 
-use arrow2::array::{Array, BinaryArray, BooleanArray, PrimitiveArray, Utf8Array};
-use arrow2::datatypes::DataType;
-use arrow2::io::parquet::read::{FileReader, infer_schema, read_metadata};
+use arrow_array::{
+    Array, BinaryArray, BinaryViewArray, BooleanArray, LargeBinaryArray, LargeStringArray,
+    PrimitiveArray, StringArray, StringViewArray,
+    types::{
+        ArrowPrimitiveType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
+        UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    },
+};
+use arrow_schema::DataType;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::config::LoadConfig;
 use crate::determinism::float::ensure_f32_finite_nonneg;
@@ -27,76 +34,64 @@ pub(crate) fn load_barcode_mapping_parquet(
     path: &Path,
     cfg: &LoadConfig,
 ) -> Result<(BarcodeMappingTable, MappingSummary), SpatialIoError> {
-    let mut file = File::open(path)?;
-    let metadata = read_metadata(&mut file).map_err(|e| {
-        SpatialIoError::UnsupportedFormat(format!(
-            "failed reading parquet metadata {}: {e}",
-            path.display()
-        ))
-    })?;
-    let schema = infer_schema(&metadata).map_err(|e| {
-        SpatialIoError::UnsupportedFormat(format!(
-            "failed inferring parquet schema {}: {e}",
-            path.display()
-        ))
-    })?;
-
-    let columns = schema
-        .fields
+    let file = File::open(path)?;
+    let parse_error =
+        |error| SpatialIoError::UnsupportedFormat(format!("{}: {error}", path.display()));
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(parse_error)?;
+    let columns = builder
+        .schema()
+        .fields()
         .iter()
-        .map(|f| f.name.as_str())
+        .map(|field| field.name().as_str())
         .collect::<Vec<_>>();
     let selected = discover_columns(&columns)?;
 
     let mut rows = Vec::new();
-    let row_groups = metadata.row_groups.clone();
-    let reader = FileReader::new(file, row_groups, schema, None, None, None);
+    let reader = builder.build().map_err(parse_error)?;
 
-    for chunk_result in reader {
-        let chunk = chunk_result.map_err(|e| {
-            SpatialIoError::UnsupportedFormat(format!(
-                "failed reading parquet row group {}: {e}",
-                path.display()
-            ))
+    for batch in reader {
+        let batch = batch.map_err(|error| {
+            SpatialIoError::UnsupportedFormat(format!("{}: {error}", path.display()))
         })?;
 
-        for row_idx in 0..chunk.len() {
-            let barcode = read_required_string(chunk.arrays()[selected.barcode].as_ref(), row_idx)?;
+        for row_idx in 0..batch.num_rows() {
+            let barcode =
+                read_required_string(batch.columns()[selected.barcode].as_ref(), row_idx)?;
             let string_at = |column: Option<usize>| {
                 column
-                    .map(|index| read_optional_string(chunk.arrays()[index].as_ref(), row_idx))
+                    .map(|index| read_optional_string(batch.columns()[index].as_ref(), row_idx))
                     .transpose()
                     .map(Option::flatten)
             };
             let flag_at = |column: Option<usize>, name| {
                 column
-                    .map(|index| read_optional_flag(chunk.arrays()[index].as_ref(), row_idx, name))
+                    .map(|index| read_optional_flag(batch.columns()[index].as_ref(), row_idx, name))
                     .transpose()
                     .map(Option::flatten)
             };
             let (cell_id, cell_label) = match selected.cell_id {
-                Some(i) => read_cell_identifier(chunk.arrays()[i].as_ref(), row_idx)?,
+                Some(i) => read_cell_identifier(batch.columns()[i].as_ref(), row_idx)?,
                 None => (None, None),
             };
             let mut x = selected
                 .x
-                .map(|i| read_optional_f32(chunk.arrays()[i].as_ref(), row_idx, "x"))
+                .map(|i| read_optional_f32(batch.columns()[i].as_ref(), row_idx, "x"))
                 .transpose()?
                 .flatten();
             let mut y = selected
                 .y
-                .map(|i| read_optional_f32(chunk.arrays()[i].as_ref(), row_idx, "y"))
+                .map(|i| read_optional_f32(batch.columns()[i].as_ref(), row_idx, "y"))
                 .transpose()?
                 .flatten();
 
             let mut grid_row = selected
                 .grid_row
-                .map(|i| read_optional_u32(chunk.arrays()[i].as_ref(), row_idx, "grid_row"))
+                .map(|i| read_optional_u32(batch.columns()[i].as_ref(), row_idx, "grid_row"))
                 .transpose()?
                 .flatten();
             let mut grid_col = selected
                 .grid_col
-                .map(|i| read_optional_u32(chunk.arrays()[i].as_ref(), row_idx, "grid_col"))
+                .map(|i| read_optional_u32(batch.columns()[i].as_ref(), row_idx, "grid_col"))
                 .transpose()?
                 .flatten();
 
@@ -293,35 +288,32 @@ fn read_optional_string(
         return Ok(None);
     }
 
-    if let Some(a) = array.as_any().downcast_ref::<Utf8Array<i32>>() {
-        return Ok(Some(a.value(row_idx).to_string()));
-    }
-    if let Some(a) = array.as_any().downcast_ref::<Utf8Array<i64>>() {
-        return Ok(Some(a.value(row_idx).to_string()));
-    }
-    if let Some(a) = array.as_any().downcast_ref::<BinaryArray<i32>>() {
-        return Ok(Some(String::from_utf8(a.value(row_idx).to_vec()).map_err(
-            |_| {
-                SpatialIoError::UnsupportedFormat(
-                    "parquet barcode column is not valid UTF-8".to_string(),
-                )
-            },
-        )?));
-    }
-    if let Some(a) = array.as_any().downcast_ref::<BinaryArray<i64>>() {
-        return Ok(Some(String::from_utf8(a.value(row_idx).to_vec()).map_err(
-            |_| {
-                SpatialIoError::UnsupportedFormat(
-                    "parquet barcode column is not valid UTF-8".to_string(),
-                )
-            },
-        )?));
-    }
-
-    Err(SpatialIoError::UnsupportedFormat(format!(
-        "unsupported parquet string column type: {:?}",
-        array.data_type()
-    )))
+    let array_any = array.as_any();
+    let bytes = if let Some(values) = array_any.downcast_ref::<StringArray>() {
+        return Ok(Some(values.value(row_idx).to_owned()));
+    } else if let Some(values) = array_any.downcast_ref::<LargeStringArray>() {
+        return Ok(Some(values.value(row_idx).to_owned()));
+    } else if let Some(values) = array_any.downcast_ref::<StringViewArray>() {
+        return Ok(Some(values.value(row_idx).to_owned()));
+    } else if let Some(values) = array_any.downcast_ref::<BinaryArray>() {
+        values.value(row_idx)
+    } else if let Some(values) = array_any.downcast_ref::<LargeBinaryArray>() {
+        values.value(row_idx)
+    } else if let Some(values) = array_any.downcast_ref::<BinaryViewArray>() {
+        values.value(row_idx)
+    } else {
+        return Err(SpatialIoError::UnsupportedFormat(format!(
+            "unsupported parquet string column type: {:?}",
+            array.data_type()
+        )));
+    };
+    std::str::from_utf8(bytes)
+        .map(|value| Some(value.to_owned()))
+        .map_err(|_| {
+            SpatialIoError::UnsupportedFormat(
+                "parquet barcode column is not valid UTF-8".to_string(),
+            )
+        })
 }
 
 fn read_cell_identifier(
@@ -329,7 +321,12 @@ fn read_cell_identifier(
     row: usize,
 ) -> Result<(Option<u64>, Option<String>), SpatialIoError> {
     match array.data_type() {
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary => {
+        DataType::Utf8
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::Binary
+        | DataType::LargeBinary
+        | DataType::BinaryView => {
             let label = read_optional_string(array, row)?;
             let numeric = label
                 .as_deref()
@@ -369,24 +366,29 @@ fn read_optional_u64(
         return Ok(None);
     }
 
-    let value = match array.data_type() {
-        DataType::UInt8 => read_primitive::<u8>(array, row_idx).map(u64::from),
-        DataType::UInt16 => read_primitive::<u16>(array, row_idx).map(u64::from),
-        DataType::UInt32 => read_primitive::<u32>(array, row_idx).map(u64::from),
-        DataType::UInt64 => read_primitive::<u64>(array, row_idx),
-        DataType::Int8 => read_primitive::<i8>(array, row_idx).and_then(to_u64_i128),
-        DataType::Int16 => read_primitive::<i16>(array, row_idx).and_then(to_u64_i128),
-        DataType::Int32 => read_primitive::<i32>(array, row_idx).and_then(to_u64_i128),
-        DataType::Int64 => read_primitive::<i64>(array, row_idx).and_then(to_u64_i128),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        SpatialIoError::UnsupportedFormat(format!(
-            "unsupported parquet numeric column for {}: {:?}",
-            column,
-            array.data_type()
-        ))
-    })?;
+    let value =
+        match array.data_type() {
+            DataType::UInt8 => read_primitive::<UInt8Type>(array, row_idx).map(u64::from),
+            DataType::UInt16 => read_primitive::<UInt16Type>(array, row_idx).map(u64::from),
+            DataType::UInt32 => read_primitive::<UInt32Type>(array, row_idx).map(u64::from),
+            DataType::UInt64 => read_primitive::<UInt64Type>(array, row_idx),
+            DataType::Int8 => read_primitive::<Int8Type>(array, row_idx)
+                .and_then(|value| u64::try_from(value).ok()),
+            DataType::Int16 => read_primitive::<Int16Type>(array, row_idx)
+                .and_then(|value| u64::try_from(value).ok()),
+            DataType::Int32 => read_primitive::<Int32Type>(array, row_idx)
+                .and_then(|value| u64::try_from(value).ok()),
+            DataType::Int64 => read_primitive::<Int64Type>(array, row_idx)
+                .and_then(|value| u64::try_from(value).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            SpatialIoError::UnsupportedFormat(format!(
+                "unsupported parquet numeric column for {}: {:?}",
+                column,
+                array.data_type()
+            ))
+        })?;
 
     Ok(Some(value))
 }
@@ -421,16 +423,16 @@ pub(super) fn read_optional_f32(
     }
 
     let value = match array.data_type() {
-        DataType::Float32 => read_primitive::<f32>(array, row_idx),
-        DataType::Float64 => read_primitive::<f64>(array, row_idx).map(|v| v as f32),
-        DataType::UInt8 => read_primitive::<u8>(array, row_idx).map(|v| v as f32),
-        DataType::UInt16 => read_primitive::<u16>(array, row_idx).map(|v| v as f32),
-        DataType::UInt32 => read_primitive::<u32>(array, row_idx).map(|v| v as f32),
-        DataType::UInt64 => read_primitive::<u64>(array, row_idx).map(|v| v as f32),
-        DataType::Int8 => read_primitive::<i8>(array, row_idx).map(|v| v as f32),
-        DataType::Int16 => read_primitive::<i16>(array, row_idx).map(|v| v as f32),
-        DataType::Int32 => read_primitive::<i32>(array, row_idx).map(|v| v as f32),
-        DataType::Int64 => read_primitive::<i64>(array, row_idx).map(|v| v as f32),
+        DataType::Float32 => read_primitive::<Float32Type>(array, row_idx),
+        DataType::Float64 => read_primitive::<Float64Type>(array, row_idx).map(|v| v as f32),
+        DataType::UInt8 => read_primitive::<UInt8Type>(array, row_idx).map(|v| v as f32),
+        DataType::UInt16 => read_primitive::<UInt16Type>(array, row_idx).map(|v| v as f32),
+        DataType::UInt32 => read_primitive::<UInt32Type>(array, row_idx).map(|v| v as f32),
+        DataType::UInt64 => read_primitive::<UInt64Type>(array, row_idx).map(|v| v as f32),
+        DataType::Int8 => read_primitive::<Int8Type>(array, row_idx).map(|v| v as f32),
+        DataType::Int16 => read_primitive::<Int16Type>(array, row_idx).map(|v| v as f32),
+        DataType::Int32 => read_primitive::<Int32Type>(array, row_idx).map(|v| v as f32),
+        DataType::Int64 => read_primitive::<Int64Type>(array, row_idx).map(|v| v as f32),
         _ => None,
     }
     .ok_or_else(|| {
@@ -445,20 +447,11 @@ pub(super) fn read_optional_f32(
     Ok(Some(value))
 }
 
-fn read_primitive<T: arrow2::types::NativeType>(array: &dyn Array, row_idx: usize) -> Option<T> {
+fn read_primitive<T: ArrowPrimitiveType>(array: &dyn Array, row_idx: usize) -> Option<T::Native> {
     array
         .as_any()
         .downcast_ref::<PrimitiveArray<T>>()
         .map(|a| a.value(row_idx))
-}
-
-fn to_u64_i128<T: Into<i128>>(value: T) -> Option<u64> {
-    let v: i128 = value.into();
-    if v < 0 || v > u64::MAX as i128 {
-        None
-    } else {
-        Some(v as u64)
-    }
 }
 
 fn compare_mapping_rows(a: &BarcodeMappingRow, b: &BarcodeMappingRow) -> Ordering {

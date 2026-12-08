@@ -22,8 +22,8 @@ categories = [
 [features]
 default = ["hdf5", "parallel"]
 parallel = ["dep:rayon"]
-hdf5 = ["dep:hdf5", "dep:hdf5-sys"]
-parquet = ["dep:arrow2", "dep:parquet2"]
+hdf5 = ["dep:hdf5"]
+parquet = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet"]
 compression = ["dep:zstd"]
 
 [dependencies]
@@ -32,12 +32,12 @@ blake3 = "1.8"
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 crc32fast = "1.5"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 thiserror = "2.0.18"
 rayon = { version = "1.12", optional = true }
 flate2 = "1.1"
-hdf5 = { package = "hdf5-metno", version = "0.12", optional = true }
-hdf5-sys = { package = "hdf5-metno-sys", version = "0.11", features = ["static", "zlib"], optional = true }
-arrow2 = { version = "0.18", optional = true, default-features = false, features = ["io_parquet", "io_parquet_compression"] }
-parquet2 = { version = "0.17", optional = true }
-zstd = { version = "0.13", optional = true }
+hdf5 = { package = "hdf5-metno", version = "0.15.3", features = ["static", "zlib"], optional = true }
+arrow-array = { version = "60.2.0", optional = true }
+arrow-schema = { version = "60.2.0", optional = true }
+parquet = { version = "60.2.0", optional = true }
+zstd = { version = "0.14.5", optional = true }

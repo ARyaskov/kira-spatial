@@ -1,7 +1,7 @@
 {
   "kira-spatial-io": {
-    "revision": "fdd22c5001191b4eef72eb8f85a9c26cdd7b406e",
-    "sha256": "6a42a667d971edeafec2729eb205dd05f03e1759ced5c5ef3d801f07540def64"
+    "revision": "97ccd630ca576f60e0ca05dbde0835e61309a3bf",
+    "sha256": "7b01b684e07d9b5c51e782a7047a7bbc2b3bdc594f81f443a5378747483a62f7"
   },
   "kira-spatial-core": {
     "revision": "62003ffa943d87c800c4839642ffbe5f76e7c455",

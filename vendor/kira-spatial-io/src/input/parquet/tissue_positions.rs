@@ -1,8 +1,8 @@
 use std::fs::File;
 use std::path::Path;
 
-use arrow2::array::BooleanArray;
-use arrow2::io::parquet::read::{FileReader, infer_schema, read_metadata};
+use arrow_array::BooleanArray;
+use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
 
 use super::barcode_mapping::{read_optional_f32, read_optional_u32, read_required_string};
 use crate::error::{IoPathExt, SpatialIoError};
@@ -12,12 +12,10 @@ pub(crate) fn visit_positions(
     path: &Path,
     visit: &mut impl FnMut(&str, TissuePosition) -> Result<(), SpatialIoError>,
 ) -> Result<(), SpatialIoError> {
-    let parse_error = |error: arrow2::error::Error| {
-        SpatialIoError::UnsupportedFormat(format!("{}: {error}", path.display()))
-    };
-    let mut file = File::open(path).io_path(path)?;
-    let metadata = read_metadata(&mut file).map_err(parse_error)?;
-    let mut schema = infer_schema(&metadata).map_err(parse_error)?;
+    let parse_error =
+        |error| SpatialIoError::UnsupportedFormat(format!("{}: {error}", path.display()));
+    let file = File::open(path).io_path(path)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(parse_error)?;
     const COLUMNS: [&str; 6] = [
         "barcode",
         "in_tissue",
@@ -26,28 +24,40 @@ pub(crate) fn visit_positions(
         "pxl_col_in_fullres",
         "pxl_row_in_fullres",
     ];
-    schema.fields = COLUMNS
-        .iter()
-        .map(|&name| {
-            schema
-                .fields
-                .iter()
-                .find(|field| field.name == name)
-                .cloned()
-                .ok_or_else(|| {
+    let indices = COLUMNS
+        .map(|name| {
+            builder.schema().index_of(name).map_err(|_| {
+                SpatialIoError::UnsupportedFormat(format!(
+                    "{}: missing column {name}",
+                    path.display()
+                ))
+            })
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mask = ProjectionMask::roots(builder.parquet_schema(), indices);
+    let reader = builder
+        .with_projection(mask)
+        .with_batch_size(65_536)
+        .build()
+        .map_err(parse_error)?;
+
+    for batch in reader {
+        let batch = batch.map_err(|error| {
+            SpatialIoError::UnsupportedFormat(format!("{}: {error}", path.display()))
+        })?;
+        let columns = COLUMNS
+            .map(|name| {
+                batch.column_by_name(name).ok_or_else(|| {
                     SpatialIoError::UnsupportedFormat(format!(
                         "{}: missing column {name}",
                         path.display()
                     ))
                 })
-        })
-        .collect::<Result<_, _>>()?;
-    let reader = FileReader::new(file, metadata.row_groups, schema, Some(65_536), None, None);
-
-    for chunk in reader {
-        let chunk = chunk.map_err(parse_error)?;
-        let columns = chunk.arrays();
-        for index in 0..chunk.len() {
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        for index in 0..batch.num_rows() {
             let barcode = read_required_string(columns[0].as_ref(), index)?;
             let in_tissue = &columns[1];
             let missing = |name| {
