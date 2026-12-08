@@ -54,20 +54,17 @@ def main() -> None:
         revisions[name] = source_revision(repository)
         print(f"{name}: {revisions[name]['git_revision'][:7]}", flush=True)
 
-
     with tempfile.TemporaryDirectory(prefix="kira-spatial-local-") as scratch:
         workspace = Path(scratch)
         for name in ["Cargo.toml", "Cargo.lock", "build.rs"]:
             shutil.copyfile(root / name, workspace / name)
         for name in ["src", "tests"]:
             shutil.copytree(root / name, workspace / name)
-        (workspace / "vendor").mkdir()
-        shutil.copyfile(root / "vendor" / "revisions.json", workspace / "vendor" / "revisions.json")
         manifest = workspace / "Cargo.toml"
-        contents = manifest.read_text(encoding="utf-8")
-        for name, path in siblings.items():
-            contents = contents.replace(json.dumps(f"vendor/{name}"), json.dumps(str(path)))
-        manifest.write_text(contents, encoding="utf-8")
+        with manifest.open("a", encoding="utf-8") as cargo_manifest:
+            cargo_manifest.write("\n[patch.crates-io]\n")
+            for name, path in siblings.items():
+                cargo_manifest.write(f"{name} = {{ path = {json.dumps(str(path))} }}\n")
 
         environment = os.environ.copy()
         environment["KIRA_SPATIAL_LIBRARY_REVISIONS"] = json.dumps(revisions, sort_keys=True)
@@ -77,25 +74,18 @@ def main() -> None:
         if args.offline:
             options.append("--offline")
 
-        # Resolve relative inputs and outputs from the caller's directory.
-        if args.run is None:
-            command = [*cargo, "test", *options]
-            result = subprocess.run(command, cwd=workspace, env=environment)
-        else:
-            command = [*cargo, "update", "--workspace", *options]
-            result = subprocess.run(command, cwd=workspace, env=environment)
-        if result.returncode:
-            raise SystemExit(result.returncode)
+        subprocess.run([*cargo, "update", "--workspace", *options], env=environment, check=True)
 
         packages = tomllib.loads((workspace / "Cargo.lock").read_text(encoding="utf-8"))["package"]
         local_packages = {item["name"] for item in packages if "source" not in item}
         if missing := siblings.keys() - local_packages:
             raise SystemExit(f"Cargo did not use all four path patches: {', '.join(sorted(missing))}")
 
-        if args.run is not None:
+        if args.run is None:
+            command = [*cargo, "test", "--locked", *options]
+        else:
             command = [*cargo, "run", "--locked", *options, "--", *args.run]
-            raise SystemExit(subprocess.run(command, env=environment).returncode)
-
+        raise SystemExit(subprocess.run(command, env=environment).returncode)
 
 
 if __name__ == "__main__":

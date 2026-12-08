@@ -67,25 +67,14 @@ cargo run --release -- run \
 
 ## Building and testing
 
-The regular Cargo build uses the pinned first-party library sources under
-vendor/. It includes classic Visium statistics and all Moran inference modes.
-The optional adjacent-checkout runner can test newer library worktrees and
-records their Git revisions in the same run manifest.
-
-Refresh the runtime snapshots from sibling Git repositories and verify the
-exact pinned sources with:
+The regular Cargo build uses the published Kira libraries recorded in
+`Cargo.lock`. The optional adjacent-checkout runner tests compatible library
+worktrees and records their Git revisions in the run manifest.
 
 ```bash
-python3 scripts/vendor_snapshots.py refresh
-python3 scripts/vendor_snapshots.py check-upstream
+cargo test --locked
+python3 scripts/test_local_crates.py
 ```
-
-To advance a library, add `--pin kira-spatial-io=<commit-or-ref>` to
-`refresh`, then update `Cargo.lock` if the dependency graph changed.
-The regular CI checks snapshot hashes against `vendor/snapshots.json`.
-After the pinned commits are published, the manual CI option
-`verify_published_revisions` compares the snapshots directly against Git.
-Use `cargo fmt` for CLI code so formatting keeps the vendored sources intact.
 
 Use `--stats-scope global` for global permutation tests only, `local` for
 local tests only, or `observed` to skip permutations. Available inference images are listed in `run.json`. Getis–Ord uses its analytical test.

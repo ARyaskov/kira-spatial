@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "kira-spatial"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "clap",
@@ -819,7 +819,6 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror",
  "toml",
@@ -827,7 +826,9 @@ dependencies = [
 
 [[package]]
 name = "kira-spatial-3d"
-version = "0.2.0"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5a61e62c75170c018ac40a3a3178ad4aea9b713e8d2b5b45254c22c0cf1a882"
 dependencies = [
  "bytemuck",
  "serde",
@@ -836,7 +837,9 @@ dependencies = [
 
 [[package]]
 name = "kira-spatial-core"
-version = "0.2.1"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3c57f75303df2c276d000380db394746fdb43d541a2d9786713a025ccb5d836"
 dependencies = [
  "bitvec",
  "serde",
@@ -846,7 +849,9 @@ dependencies = [
 
 [[package]]
 name = "kira-spatial-field"
-version = "0.2.1"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18d59ad068959e4a27fdf33b021a8645bc92fe0914e45e808aec1daeb2739150"
 dependencies = [
  "bytemuck",
  "serde",
@@ -856,7 +861,9 @@ dependencies = [
 
 [[package]]
 name = "kira-spatial-io"
-version = "0.2.1"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec22499b4bac84d29b8c720e80ac6c7b13206f22e37d9ecb5c7f202e211b8a89"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1445,7 +1452,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",
